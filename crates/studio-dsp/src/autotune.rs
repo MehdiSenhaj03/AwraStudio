@@ -21,6 +21,7 @@ pub struct Autotune {
     speed: f64,
     amount: f64,
     humanize: f64,
+    harmony: i32,
     mix: f32,
     // analysis
     yin: Yin,
@@ -30,6 +31,9 @@ pub struct Autotune {
     dec_acc: f32,
     dec_n: usize,
     since: usize,
+    manual: Option<(f64,f64)>,
+    retune_ms:Option<f64>,
+    wet: f32,
     target_note: f32,
     /// The correction wanted now (semitones).
     want: f64,
@@ -38,6 +42,7 @@ pub struct Autotune {
     voiced: bool,
     // shifter
     shifters: [Shifter; 2],
+    nominal_window: f64,
     /// Detected pitch (Hz) for displays; 0 unvoiced.
     pub last_freq: f32,
 }
@@ -89,6 +94,7 @@ impl Autotune {
             speed: 0.8,
             amount: 1.0,
             humanize: 0.2,
+            harmony: 0,
             mix: 1.0,
             yin,
             ring: vec![0.0; win],
@@ -97,11 +103,15 @@ impl Autotune {
             dec_acc: 0.0,
             dec_n: 0,
             since: 0,
+            manual: None,
+            retune_ms:None,
+            wet: 0.,
             target_note: 0.0,
             want: 0.0,
             shift: 0.0,
             voiced: false,
             shifters: [Shifter::new(sr), Shifter::new(sr)],
+            nominal_window: 0.03*sr,
             last_freq: 0.0,
         }
     }
@@ -114,6 +124,21 @@ impl Autotune {
         let dsr = (self.sr / DEC as f64) as f32;
         match self.yin.detect(&self.frame, dsr).filter(|&(_, c)| c > 0.6) {
             Some((f, _)) => {
+                // The two delay taps are half a window apart. Align them to
+                // whole periods of the singer to avoid cancelling the fundamental.
+                let period = self.sr / f as f64;
+                let half = self.nominal_window * 0.5;
+                let cycles = (half / period).round().max(1.);
+                let window = 2. * cycles * period;
+                if self.manual.is_some() && window < self.nominal_window*1.5 {
+                    for sh in &mut self.shifters {
+                        // Preserve the louder tap's read position when adjusting the window.
+                        let offset = if (0.25..0.75).contains(&sh.phase) {0.} else {0.5};
+                        let phase = (sh.phase + offset).fract();
+                        sh.phase = (phase * sh.win / window - offset).rem_euclid(1.);
+                        sh.win = window;
+                    }
+                }
                 self.last_freq = f;
                 let midi = freq_to_midi(f);
                 let notes = scale_notes(self.scale);
@@ -127,7 +152,13 @@ impl Autotune {
                 if dev.abs() < 0.4 {
                     corr *= 1.0 - self.humanize * 0.6;
                 }
-                self.want = corr.clamp(-3.0, 3.0);
+                let mut note=self.target_note.round() as i32;
+                let dir=self.harmony.signum();
+                for _ in 0..self.harmony.unsigned_abs(){
+                    note+=dir;
+                    while !scale_notes(self.scale).contains(&((note-self.key as i32).rem_euclid(12) as u8)){note+=dir}
+                }
+                self.want = corr.clamp(-3.0, 3.0)+(note as f64-self.target_note as f64);
                 self.voiced = true;
             }
             None => {
@@ -140,10 +171,13 @@ impl Autotune {
 }
 
 impl Processor for Autotune {
+    fn set_retune_ms(&mut self,ms:Option<f64>){self.retune_ms=ms;}
+    fn set_pitch_target(&mut self, target: Option<(f64,f64)>) { self.manual=target; }
     fn set_param(&mut self, id: &str, v: f64) {
         match id {
             "key" => self.key = (v.round() as i64).rem_euclid(12) as u8,
             "scale" => self.scale = v.round() as usize,
+            "harmony" => self.harmony = v.round().clamp(-4.,4.) as i32,
             "speed" => self.speed = v.clamp(0.0, 1.0),
             "amount" => self.amount = v.clamp(0.0, 1.0),
             "humanize" => self.humanize = v.clamp(0.0, 1.0),
@@ -154,7 +188,7 @@ impl Processor for Autotune {
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         // glide time: 1 ms (robotic) .. 250 ms (gentle)
-        let glide_ms = 1.0 + (1.0 - self.speed).powi(2) * 250.0;
+        let glide_ms = self.retune_ms.unwrap_or(1.0 + (1.0 - self.speed).powi(2) * 250.0).clamp(1.,251.);
         let glide = crate::filters::time_coef(self.sr, if self.voiced { glide_ms } else { 40.0 });
         for i in 0..l.len() {
             let m = (l[i] + r[i]) * 0.5;
@@ -172,12 +206,22 @@ impl Processor for Autotune {
                     self.analyze();
                 }
             }
-            self.shift = self.want + glide * (self.shift - self.want);
+            let want=match self.manual {
+                Some((note,amount)) if self.voiced && self.last_freq>0. =>
+                    (note as f64-freq_to_midi(self.last_freq) as f64).clamp(-12.,12.)*amount.clamp(0.,1.),
+                _=>self.want,
+            };
+            self.shift = want + glide * (self.shift - want);
             let ratio = 2f64.powf(self.shift / 12.0);
             let wl = self.shifters[0].tick(l[i], ratio);
             let wr = self.shifters[1].tick(r[i], ratio);
-            l[i] = l[i] * (1.0 - self.mix) + wl * self.mix;
-            r[i] = r[i] * (1.0 - self.mix) + wr * self.mix;
+            // Short crossfade to an exact dry bypass for uncorrected regions.
+            let active = self.manual.map_or(self.amount>0. || self.harmony!=0, |(_,a)| a>0.);
+            let step=(300./self.sr) as f32;
+            self.wet=(self.wet+if active{step}else{-step}).clamp(0.,1.);
+            let mix=self.wet*self.mix;
+            l[i] = l[i] * (1.0 - mix) + wl * mix;
+            r[i] = r[i] * (1.0 - mix) + wr * mix;
         }
     }
 
@@ -185,6 +229,7 @@ impl Processor for Autotune {
         // the shifter's window is its delay (half on average): 30 ms for
         // the cleanest shift, 10 ms while singing into it
         let win = if on { 0.010 } else { 0.03 } * self.sr;
+        self.nominal_window=win;
         for s in &mut self.shifters {
             s.win = win;
         }
@@ -193,6 +238,9 @@ impl Processor for Autotune {
     fn reset(&mut self) {
         self.ring.fill(0.0);
         self.shift = 0.0;
+        self.wet=0.;
+        self.voiced=false;
+        self.last_freq=0.;
         self.want = 0.0;
         for s in &mut self.shifters {
             s.buf.fill(0.0);

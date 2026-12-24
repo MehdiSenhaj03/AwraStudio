@@ -4,7 +4,7 @@
 //! undoable step.
 
 use studio_core::model::*;
-use studio_core::ops::{ClipField, Op, ProjectField, TrackField};
+use studio_core::ops::{ClipField, Op, TrackField};
 
 use crate::studio::Studio;
 
@@ -232,9 +232,9 @@ pub fn snap_to_bar(s: &mut Studio, track: Id, clip_id: Id) {
 }
 
 pub fn set_loop(s: &mut Studio, a: f64, b: f64) {
-    if b - a > 0.05 {
-        s.commit_ops("Boucle", vec![Op::SetProject { field: ProjectField::LoopRegion(Some((a, b))) }]);
-        s.seek(a);
+    if b - a > 0.05 && s.recording.is_none() && s.create.count.is_none() {
+        s.discard_preview();
+        s.set_loop(Some((a,b)));
     }
 }
 

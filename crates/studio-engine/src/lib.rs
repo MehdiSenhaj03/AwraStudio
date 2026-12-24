@@ -23,6 +23,31 @@ use studio_core::ops::Op;
 use studio_dsp::graph::{Meters, MixGraph, MAX_BLOCK};
 use studio_dsp::AudioBuffer;
 
+#[cfg(windows)]
+mod wasapi;
+
+/// Gives the calling audio thread real-time scheduling where the system
+/// has it (MMCSS "Pro Audio" on Windows).
+fn boost_thread() {
+    #[cfg(windows)]
+    wasapi::boost_thread();
+}
+
+/// Windows: the low-latency WASAPI streams unless turned off
+/// (AWRA_STUDIO_NO_WASAPI_LL=1 falls back on cpal's).
+#[cfg(windows)]
+fn native_wanted() -> bool {
+    std::env::var("AWRA_STUDIO_NO_WASAPI_LL").is_err()
+}
+
+/// An open sound stream (closed when dropped).
+#[allow(dead_code)]
+enum AudioStream {
+    Cpal(cpal::Stream),
+    #[cfg(windows)]
+    Native(wasapi::Stream),
+}
+
 pub enum Cmd {
     Graph(Box<MixGraph>),
     Light(Op),
@@ -32,14 +57,19 @@ pub enum Cmd {
     Loop(Option<(i64, i64)>),
     Monitor(Option<Id>),
     Metronome(bool),
+    CountIn(u8),
+    Cue(u8),
     Bpm(f64),
     /// How the live input is heard (see MixGraph::monitor_mode).
     MonitorMode(u8),
+    /// Headphone trim on the monitor stream only, never on the recording.
+    MonitorGainDb(f64),
 }
 
 /// State shared with the UI (lock-free reads).
 pub struct Shared {
     pub pos: AtomicI64,
+    play_origin: AtomicI64,
     pub playing: AtomicBool,
     pub recording: AtomicBool,
     pub meters: Mutex<Meters>,
@@ -50,6 +80,17 @@ pub struct Shared {
     pub in_period: AtomicU32,
     pub out_period: AtomicU32,
     pub input_rate: AtomicU32,
+    /// Frames the monitoring ring keeps against jitter.
+    pub mon_margin: AtomicU32,
+    /// Frames the voice surely waits in the monitoring ring (the least
+    /// slack over the last half second, after trimming).
+    pub mon_queued: AtomicU32,
+    /// Blocks that found less live input than they needed (dropouts).
+    pub mon_short: AtomicU32,
+    /// Frames queued for the output after the last write (Windows native).
+    pub out_queued: AtomicU32,
+    /// Times the output ran dry (Windows native, from the device clock).
+    pub out_glitches: AtomicU32,
 }
 
 impl Shared {
@@ -82,7 +123,17 @@ struct Rt {
     monitor: Option<rtrb::Consumer<f32>>,
     monitoring: bool,
     monitor_mode: u8,
+    monitor_gain: studio_dsp::filters::Smoothed,
+    /// Frames kept in the monitoring ring against jitter, and the least
+    /// slack seen over the current window (see render_block).
+    mon_margin: usize,
+    slack_min: usize,
+    slack_win: usize,
+    /// The microphone has delivered (an empty ring before is no dropout).
+    mon_started: bool,
     metronome: bool,
+    count_click: Option<(i64,i64)>,
+    cue:Option<(f32,usize)>,
     bpm: f64,
     // output resampling when the device's rate differs (linear)
     frac: f64,
@@ -103,8 +154,20 @@ impl Rt {
                 Cmd::Light(op) => {
                     self.graph.apply_light(&op);
                 }
-                Cmd::Play => self.playing = true,
+                Cmd::Play => {
+                    // Capture the first audible frame after queued seeks. Loop wraps,
+                    // graph refreshes and repeated Play commands keep the same origin.
+                    if !self.playing {
+                        let origin = match self.loop_region {
+                            Some((a,b)) if b > a && self.pos >= b => a,
+                            _ => self.pos,
+                        };
+                        self.shared.play_origin.store(origin, Ordering::Relaxed);
+                    }
+                    self.playing = true;
+                }
                 Cmd::Stop => {
+                    self.count_click=None;
                     self.playing = false;
                     self.graph.reset();
                 }
@@ -118,7 +181,14 @@ impl Rt {
                     self.graph.set_monitor(t);
                 }
                 Cmd::Metronome(on) => self.metronome = on,
+                Cmd::CountIn(n)=>self.count_click=Some((0,(self.project_rate*60./self.bpm.max(20.)*n as f64) as i64)),
+                Cmd::Cue(n)=>self.cue=Some((studio_dsp::pitch::midi_to_freq(n as f32),0)),
                 Cmd::Bpm(b) => self.bpm = b,
+                Cmd::MonitorGainDb(db) => {
+                    if db.is_finite() {
+                        self.monitor_gain.set(studio_core::model::db_to_gain(db.clamp(-48., 24.)));
+                    }
+                }
                 Cmd::MonitorMode(m) => {
                     self.monitor_mode = m;
                     self.graph.set_monitor_mode(m);
@@ -134,22 +204,68 @@ impl Rt {
         let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
         l.fill(0.0);
         r.fill(0.0);
+        if let Some((pos,end))=self.count_click {
+            let size=n.min((end-pos) as usize);
+            click(pos,&mut l[..size],&mut r[..size],self.project_rate,self.bpm);
+            self.count_click=(pos+(size as i64)<end).then_some((pos+size as i64,end));
+            return;
+        }
         // live input for monitoring
         let mut have_input = false;
         if let Some(c) = self.monitor.as_mut() {
-            let avail = c.slots();
+            let mut avail = c.slots();
             // the shortest possible monitoring: never more waiting in the
             // ring than one input period beyond this block (what piles up
-            // from start-up or clock drift is dropped)
+            // from start-up or a stall is dropped at once)
             let period = self.shared.in_period.load(Ordering::Relaxed) as usize;
             let keep = n + period.max(32);
             if avail > keep + 32 {
                 for _ in 0..avail - keep {
                     let _ = c.pop();
                 }
+                avail = keep;
+            }
+            // what always waits in the ring delays the voice for nothing
+            // (the two cards' callbacks fall out of phase by up to a
+            // period): the least slack seen over half a second, beyond a
+            // margin for the threads' jitter, is dropped. Running short
+            // widens the margin.
+            // input in smaller packets than this block (an exclusive
+            // microphone, a shared output): their arrival jitters by about
+            // half a packet, so the margin starts there instead of learning
+            // it from a dropout
+            if period > 0 && period < n && self.mon_margin < period / 2 {
+                self.mon_margin = period / 2;
+                self.shared.mon_margin.store(self.mon_margin as u32, Ordering::Relaxed);
+            }
+            self.mon_started |= avail > 0;
+            if self.mon_started && avail < n {
+                self.shared.mon_short.fetch_add(1, Ordering::Relaxed);
+                // by what was missing at once: a dropout is heard, so
+                // learning in small steps would be heard many times
+                self.mon_margin = (self.mon_margin + (n - avail).max(16)).min(period.max(n).max(64));
+                self.shared.mon_margin.store(self.mon_margin as u32, Ordering::Relaxed);
+                self.slack_min = usize::MAX;
+                self.slack_win = 0;
+            } else if avail >= n {
+                self.slack_min = self.slack_min.min(avail - n);
+                self.slack_win += n;
+                if self.slack_win as f64 >= self.project_rate * 0.5 {
+                    let extra = self.slack_min.saturating_sub(self.mon_margin);
+                    let extra = if extra >= 16 { extra } else { 0 };
+                    for _ in 0..extra {
+                        let _ = c.pop();
+                    }
+                    // what the voice waits in the ring for sure (the rest
+                    // is the two threads' jitter)
+                    let resident = self.slack_min - extra;
+                    self.shared.mon_queued.store(resident as u32, Ordering::Relaxed);
+                    self.slack_min = usize::MAX;
+                    self.slack_win = 0;
+                }
             }
             for i in 0..n {
-                self.input[i] = c.pop().unwrap_or(0.0);
+                self.input[i] = c.pop().unwrap_or(0.0) * self.monitor_gain.next() as f32;
             }
             have_input = self.monitoring;
         }
@@ -179,6 +295,17 @@ impl Rt {
         } else {
             self.graph.play_clips = false;
             self.graph.render(self.pos, l, r, input);
+        }
+        if let Some((freq,start))=self.cue{
+            let sr=self.project_rate as f32;
+            let end=(sr*0.32) as usize;
+            for i in 0..n.min(end.saturating_sub(start)){
+                let t=(start+i) as f32/sr;
+                let amp=(t*300.).min(1.)*(1.-t/0.32).max(0.).powi(2);
+                let v=0.16*amp*(freq*std::f32::consts::TAU*t).sin();
+                l[i]+=v;r[i]+=v;
+            }
+            self.cue=(start+n<end).then_some((freq,start+n));
         }
         self.shared.pos.store(self.pos, Ordering::Relaxed);
         if let Some(mut m) = self.shared.meters.try_lock() {
@@ -289,6 +416,10 @@ pub struct DeviceChoice {
     /// Frames per callback asked of the card (0: its default). Small is
     /// fast (monitoring), too small crackles on a busy machine.
     pub buffer_frames: u32,
+    /// Windows: the devices for this application alone (WASAPI exclusive)
+    /// for the shortest return: 0 none, 1 the microphone, 2 the microphone
+    /// and the output. Ignored elsewhere.
+    pub exclusive: u8,
 }
 
 /// The buffer size a device accepts nearest to the wish (None: default).
@@ -318,7 +449,12 @@ fn fake_devices() -> Option<AudioDevices> {
     let (i, o) = v.split_once('|').unwrap_or((&v, ""));
     let list = |s: &str| s.split(';').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect::<Vec<_>>();
     let (inputs, outputs) = (list(i), list(o));
-    Some(AudioDevices { default_input: inputs.first().cloned(), default_output: outputs.first().cloned(), inputs, outputs })
+    Some(AudioDevices {
+        default_input: inputs.first().cloned(),
+        default_output: outputs.first().cloned(),
+        inputs,
+        outputs,
+    })
 }
 
 /// Lists the microphones and outputs (takes a moment on some systems).
@@ -331,7 +467,8 @@ pub fn list_devices() -> AudioDevices {
     }
     let host = cpal::default_host();
     let names = |it: Option<Vec<cpal::Device>>| {
-        let mut v: Vec<String> = it.unwrap_or_default().iter().filter_map(|d| d.name().ok()).filter(|n| n != "null").collect();
+        let mut v: Vec<String> =
+            it.unwrap_or_default().iter().filter_map(|d| d.name().ok()).filter(|n| n != "null").collect();
         v.dedup();
         v
     };
@@ -344,8 +481,16 @@ pub fn list_devices() -> AudioDevices {
 }
 
 fn find_device(host: &cpal::Host, input: bool, name: Option<&str>) -> (Option<cpal::Device>, Option<String>) {
-    let default = || if input { host.default_input_device() } else { host.default_output_device() };
-    let Some(name) = name else { return (default(), None) };
+    let default = || {
+        if input {
+            host.default_input_device()
+        } else {
+            host.default_output_device()
+        }
+    };
+    let Some(name) = name else {
+        return (default(), None);
+    };
     let found = if input { host.input_devices().ok().and_then(|mut d| d.find(|d| d.name().ok().as_deref() == Some(name))) } else { host.output_devices().ok().and_then(|mut d| d.find(|d| d.name().ok().as_deref() == Some(name))) };
     match found {
         Some(d) => (Some(d), None),
@@ -358,8 +503,8 @@ pub struct Engine {
     trash: Receiver<Box<MixGraph>>,
     pub shared: Arc<Shared>,
     pub project_rate: u32,
-    output: Option<cpal::Stream>,
-    input: Option<cpal::Stream>,
+    output: Option<AudioStream>,
+    input: Option<AudioStream>,
     input_rate: u32,
     rec_rx: Option<rtrb::Consumer<f32>>,
     recorder: Option<Recorder>,
@@ -369,6 +514,11 @@ pub struct Engine {
     /// Added to the take's start to align it (ms, negative = earlier).
     pub latency_ms: f64,
     pub last_error: Option<String>,
+    /// The exclusive level asked when opening (DeviceChoice::exclusive),
+    /// and what was obtained (another application may hold a device).
+    pub exclusive_asked: u8,
+    pub exclusive_in: bool,
+    pub exclusive_out: bool,
 }
 
 impl Engine {
@@ -383,6 +533,7 @@ impl Engine {
         let (trash_tx, trash_rx) = bounded::<Box<MixGraph>>(64);
         let shared = Arc::new(Shared {
             pos: AtomicI64::new(0),
+            play_origin: AtomicI64::new(0),
             playing: AtomicBool::new(false),
             recording: AtomicBool::new(false),
             meters: Mutex::new(Meters::default()),
@@ -392,6 +543,11 @@ impl Engine {
             in_period: AtomicU32::new(0),
             out_period: AtomicU32::new(0),
             input_rate: AtomicU32::new(project_rate),
+            mon_margin: AtomicU32::new(32),
+            mon_queued: AtomicU32::new(0),
+            mon_short: AtomicU32::new(0),
+            out_queued: AtomicU32::new(0),
+            out_glitches: AtomicU32::new(0),
         });
 
         // input first, so that monitoring has its ring
@@ -399,6 +555,7 @@ impl Engine {
         let (mon_tx, mon_rx) = rtrb::RingBuffer::<f32>::new(project_rate as usize);
         let (rec_tx, rec_rx) = rtrb::RingBuffer::<f32>::new(project_rate as usize * 4);
         let mut input_rate = project_rate;
+        let (mut exclusive_in, mut exclusive_out) = (false, false);
         let mut input_name = None;
         let mut warnings = Vec::new();
         let no_audio = std::env::var("AWRA_STUDIO_NO_AUDIO").is_ok();
@@ -416,9 +573,15 @@ impl Engine {
         let input = match in_dev {
             Some(dev) => {
                 input_name = dev.name().ok();
-                match open_input(&dev, project_rate, choice.buffer_frames, mon_tx, rec_tx, shared.clone()) {
-                    Ok((s, rate)) => {
+                let st = InState::new(mon_tx, rec_tx);
+                let excl = choice.exclusive >= 1;
+                match open_any_input(&dev, project_rate, choice.buffer_frames, excl, st, shared.clone()) {
+                    Ok((s, rate, ex)) => {
                         input_rate = rate;
+                        exclusive_in = ex;
+                        if excl && !ex {
+                            warnings.push(busy(input_name.as_deref().unwrap_or("micro")));
+                        }
                         Some(s)
                     }
                     Err(e) => {
@@ -430,7 +593,7 @@ impl Engine {
             None => None,
         };
 
-        let mut rt = Rt {
+        let rt = Rt {
             graph: Box::new(graph),
             cmds: cmd_rx,
             trash: trash_tx,
@@ -446,7 +609,14 @@ impl Engine {
             monitor: if input.is_some() { Some(mon_rx) } else { None },
             monitoring: false,
             monitor_mode: 1,
+            monitor_gain: studio_dsp::filters::Smoothed::new(1., 480),
+            mon_margin: 32,
+            slack_min: usize::MAX,
+            slack_win: 0,
+            mon_started: false,
             metronome: false,
+            count_click:None,
+            cue:None,
             bpm: 120.0,
             frac: 0.0,
             hold: Vec::with_capacity(1024),
@@ -468,36 +638,58 @@ impl Engine {
         if let Some(f) = &fake {
             output_name = choice.output.clone().filter(|n| f.outputs.contains(n)).or(f.default_output.clone()).unwrap_or(output_name);
         }
-        match dev.map(|d| (d.name().unwrap_or_default(), open_output(&d, project_rate, choice.buffer_frames), d)) {
-            Some((name, Ok((mut cfg, fmt)), dev)) => {
-                rt.device_rate = cfg.sample_rate.0 as f64;
-                shared.device_rate.store(cfg.sample_rate.0, Ordering::Relaxed);
-                let mut res = build_output(&dev, &cfg, fmt, rt);
-                // a card that refuses the small buffer: its own size then
-                if let Err((_, Some(_))) = &res {
-                    if cfg.buffer_size != cpal::BufferSize::Default {
-                        if let Err((_, Some(back))) = res {
-                            cfg.buffer_size = cpal::BufferSize::Default;
-                            res = build_output(&dev, &cfg, fmt, back);
+        let mut rt = Some(rt);
+        #[cfg(windows)]
+        if let (Some(d), true) = (&dev, native_wanted()) {
+            let name = d.name().unwrap_or_default();
+            let excl = choice.exclusive >= 2;
+            match wasapi::open_output(&name, choice.buffer_frames, excl, rt.take().expect("state")) {
+                Ok((s, _, ex)) => {
+                    exclusive_out = ex;
+                    if excl && !ex {
+                        warnings.push(busy(&name));
+                    }
+                    output_name = name;
+                    output = Some(AudioStream::Native(s));
+                }
+                Err((e, back)) => {
+                    eprintln!("awra-studio: WASAPI basse latence indisponible en sortie ({e}) : cpal prend le relais");
+                    rt = Some(back);
+                }
+            }
+        }
+        if let Some(mut rt) = rt {
+            match dev.map(|d| (d.name().unwrap_or_default(), open_output(&d, project_rate, choice.buffer_frames), d)) {
+                Some((name, Ok((mut cfg, fmt)), dev)) => {
+                    rt.device_rate = cfg.sample_rate.0 as f64;
+                    shared.device_rate.store(cfg.sample_rate.0, Ordering::Relaxed);
+                    let mut res = build_output(&dev, &cfg, fmt, rt);
+                    // a card that refuses the small buffer: its own size then
+                    if let Err((_, Some(_))) = &res {
+                        if cfg.buffer_size != cpal::BufferSize::Default {
+                            if let Err((_, Some(back))) = res {
+                                cfg.buffer_size = cpal::BufferSize::Default;
+                                res = build_output(&dev, &cfg, fmt, back);
+                            }
+                        }
+                    }
+                    match res {
+                        Ok(s) => {
+                            output_name = name;
+                            output = Some(AudioStream::Cpal(s));
+                        }
+                        Err((e, back)) => {
+                            last_error = Some(e.to_string());
+                            null_thread = back.map(|rt| spawn_null(rt, project_rate));
                         }
                     }
                 }
-                match res {
-                    Ok(s) => {
-                        output_name = name;
-                        output = Some(s);
-                    }
-                    Err((e, back)) => {
-                        last_error = Some(e.to_string());
-                        null_thread = back.map(|rt| spawn_null(rt, project_rate));
-                    }
+                Some((_, Err(e), _)) => {
+                    last_error = Some(e.to_string());
+                    null_thread = Some(spawn_null(rt, project_rate));
                 }
+                None => null_thread = Some(spawn_null(rt, project_rate)),
             }
-            Some((_, Err(e), _)) => {
-                last_error = Some(e.to_string());
-                null_thread = Some(spawn_null(rt, project_rate));
-            }
-            None => null_thread = Some(spawn_null(rt, project_rate)),
         }
         let latency_ms = 20.0;
         if last_error.is_none() && !warnings.is_empty() {
@@ -518,6 +710,9 @@ impl Engine {
             input_name,
             latency_ms,
             last_error,
+            exclusive_asked: choice.exclusive,
+            exclusive_in,
+            exclusive_out,
         }
     }
 
@@ -546,8 +741,8 @@ impl Engine {
         self.shared.device_rate.load(Ordering::Relaxed)
     }
     /// How long the voice takes from the microphone to the ears (ms),
-    /// as the cards run now: an input period, an output period, the ring
-    /// margin, and the effects' own delay in the monitoring mode.
+    /// as the cards run now: an input period, an output period, what waits
+    /// in the ring between them, and the effects' own delay in the monitoring mode.
     pub fn monitor_latency_ms(&self, mode: u8) -> Option<f64> {
         self.input.as_ref()?;
         let rate = self.device_rate().max(1) as f64;
@@ -558,7 +753,8 @@ impl Engine {
             1 => 5.0,
             _ => 36.0,
         };
-        Some((inp + out + 32.0) / rate * 1000.0 + dsp)
+        let queued = self.shared.mon_queued.load(Ordering::Relaxed) as f64;
+        Some((inp + out + queued) / rate * 1000.0 + dsp)
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -581,6 +777,14 @@ impl Engine {
     pub fn stop(&self) {
         self.send(Cmd::Stop)
     }
+    /// Stop auditioning and restore the exact sample, without rounding via seconds.
+    pub fn stop_and_return(&self) -> f64 {
+        let origin = self.shared.play_origin.load(Ordering::Relaxed);
+        self.stop();
+        self.send(Cmd::Seek(origin));
+        self.shared.pos.store(origin, Ordering::Relaxed);
+        origin as f64 / self.project_rate as f64
+    }
     pub fn seek(&self, seconds: f64) {
         self.send(Cmd::Seek((seconds.max(0.0) * self.project_rate as f64) as i64));
         self.shared.pos.store((seconds.max(0.0) * self.project_rate as f64) as i64, Ordering::Relaxed);
@@ -594,9 +798,21 @@ impl Engine {
     pub fn is_recording(&self) -> bool {
         self.recorder.is_some()
     }
+    pub fn recording_seconds(&self) -> f64 {
+        self.recorder.as_ref().map_or(0.,|r|r.samples.len() as f64/self.input_rate.max(1) as f64)
+    }
 
     /// Starts recording on a track from the current position (and plays).
     pub fn start_recording(&mut self, track: Id) -> Result<()> {
+        self.capture(track)?;
+        self.send(Cmd::Monitor(Some(track)));
+        self.play();
+        Ok(())
+    }
+
+    /// Capture speech without starting transport or changing monitor routing.
+    pub fn capture(&mut self,track:Id)->Result<()> {
+        if self.recorder.is_some(){return Err(anyhow!("Une prise est en cours."))}
         if self.input.is_none() {
             return Err(anyhow!("aucun micro détecté"));
         }
@@ -605,8 +821,6 @@ impl Engine {
         }
         self.recorder = Some(Recorder { samples: Vec::new(), start: self.shared.pos.load(Ordering::Relaxed), track });
         self.shared.recording.store(true, Ordering::Relaxed);
-        self.send(Cmd::Monitor(Some(track)));
-        self.play();
         Ok(())
     }
 
@@ -713,6 +927,9 @@ fn build_output(
                 move |data: &mut [$t], _| {
                     if st.is_none() {
                         st = c2.lock().take();
+                        if st.is_some() {
+                            boost_thread();
+                        }
                     }
                     if let Some(s) = st.as_mut() {
                         s.fill(data, ch);
@@ -746,14 +963,94 @@ struct InState {
     // monitoring at the project's rate when the card runs at another one
     prev: f32,
     t: f64,
+    /// Input samples per monitored sample.
+    step: f64,
+    same_rate: bool,
+}
+
+impl InState {
+    fn new(mon: rtrb::Producer<f32>, rec: rtrb::Producer<f32>) -> InState {
+        InState { mon, rec, prev: 0.0, t: 0.0, step: 1.0, same_rate: true }
+    }
+
+    fn set_rates(&mut self, device: u32, project: u32) {
+        self.step = device as f64 / project.max(1) as f64;
+        self.same_rate = device == project;
+    }
+
+    /// Takes one interleaved input buffer: the first channel goes to the
+    /// monitoring ring (at the project's rate) and to the recorder.
+    fn feed<T: Copy>(&mut self, data: &[T], ch: usize, shared: &Shared)
+    where
+        f32: cpal::FromSample<T>,
+    {
+        let ch = ch.max(1);
+        let frames = data.len() / ch;
+        shared.in_period.store((frames as f64 / self.step).ceil() as u32, Ordering::Relaxed);
+        let rec_on = shared.recording.load(Ordering::Relaxed);
+        let mut pk = 0.0f32;
+        for frame in data.chunks_exact(ch) {
+            // the first channel: a microphone is on input 1
+            let x: f32 = <f32 as cpal::FromSample<T>>::from_sample_(frame[0]);
+            pk = pk.max(x.abs());
+            if self.same_rate {
+                let _ = self.mon.push(x);
+            } else {
+                // linear interpolation to the project's rate
+                while self.t <= 1.0 {
+                    let _ = self.mon.push(self.prev + (x - self.prev) * self.t as f32);
+                    self.t += self.step;
+                }
+                self.t -= 1.0;
+                self.prev = x;
+            }
+            if rec_on {
+                let _ = self.rec.push(x);
+            }
+        }
+        let old = f32::from_bits(shared.input_peak.load(Ordering::Relaxed));
+        let v = pk.max(old * 0.9);
+        shared.input_peak.store(v.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// What the settings say when exclusive mode can't have a device.
+fn busy(name: &str) -> String {
+    format!("« {name} » refuse le mode exclusif (pris par une autre application, ou interdit dans ses propriétés Windows) : mode partagé")
+}
+
+/// Opens the microphone: on Windows the low-latency WASAPI stream first
+/// (exclusive when asked), cpal's otherwise. Returns the stream, its rate
+/// and whether it is exclusive.
+fn open_any_input(
+    dev: &cpal::Device,
+    rate: u32,
+    buffer: u32,
+    exclusive: bool,
+    st: InState,
+    shared: Arc<Shared>,
+) -> Result<(AudioStream, u32, bool)> {
+    #[cfg(not(windows))]
+    let _ = exclusive;
+    #[cfg(windows)]
+    let st = match dev.name() {
+        Ok(name) if native_wanted() => match wasapi::open_input(&name, buffer, exclusive, rate, st, shared.clone()) {
+            Ok((s, got, ex)) => return Ok((AudioStream::Native(s), got, ex)),
+            Err((e, back)) => {
+                eprintln!("awra-studio: WASAPI basse latence indisponible en entrée ({e}) : cpal prend le relais");
+                back
+            }
+        },
+        _ => st,
+    };
+    open_input(dev, rate, buffer, st, shared).map(|(s, got)| (AudioStream::Cpal(s), got, false))
 }
 
 fn open_input(
     dev: &cpal::Device,
     rate: u32,
     buffer: u32,
-    mon: rtrb::Producer<f32>,
-    rec: rtrb::Producer<f32>,
+    mut st: InState,
     shared: Arc<Shared>,
 ) -> Result<(cpal::Stream, u32)> {
     let def = dev.default_input_config()?;
@@ -768,12 +1065,10 @@ fn open_input(
     cfg.buffer_size = buffer_size(&range, buffer);
     let got_rate = cfg.sample_rate.0;
     shared.input_rate.store(got_rate, Ordering::Relaxed);
-    let cell = Arc::new(Mutex::new(Some(InState { mon, rec, prev: 0.0, t: 0.0 })));
+    st.set_rates(got_rate, rate);
+    let cell = Arc::new(Mutex::new(Some(st)));
     let build = |cfg: &cpal::StreamConfig| -> Result<cpal::Stream> {
         let ch = cfg.channels as usize;
-        // input samples per monitored sample
-        let step = got_rate as f64 / rate as f64;
-        let same_rate = got_rate == rate;
         let err = |e| eprintln!("awra-studio: erreur d'entrée audio : {e}");
         macro_rules! build {
             ($t:ty) => {{
@@ -784,34 +1079,13 @@ fn open_input(
                     move |data: &[$t], _| {
                         if st.is_none() {
                             st = c2.lock().take();
-                        }
-                        let Some(s) = st.as_mut() else { return };
-                        let frames = data.len() / ch.max(1);
-                        shared.in_period.store((frames as f64 / step).ceil() as u32, Ordering::Relaxed);
-                        let rec_on = shared.recording.load(Ordering::Relaxed);
-                        let mut pk = 0.0f32;
-                        for frame in data.chunks(ch.max(1)) {
-                            // the first channel: a microphone is on input 1
-                            let x: f32 = <f32 as cpal::FromSample<$t>>::from_sample_(frame[0]);
-                            pk = pk.max(x.abs());
-                            if same_rate {
-                                let _ = s.mon.push(x);
-                            } else {
-                                // linear interpolation to the project's rate
-                                while s.t <= 1.0 {
-                                    let _ = s.mon.push(s.prev + (x - s.prev) * s.t as f32);
-                                    s.t += step;
-                                }
-                                s.t -= 1.0;
-                                s.prev = x;
-                            }
-                            if rec_on {
-                                let _ = s.rec.push(x);
+                            if st.is_some() {
+                                boost_thread();
                             }
                         }
-                        let old = f32::from_bits(shared.input_peak.load(Ordering::Relaxed));
-                        let v = pk.max(old * 0.9);
-                        shared.input_peak.store(v.to_bits(), Ordering::Relaxed);
+                        if let Some(s) = st.as_mut() {
+                            s.feed(data, ch, &shared);
+                        }
                     },
                     err,
                     None,

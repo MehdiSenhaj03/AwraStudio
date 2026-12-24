@@ -34,7 +34,7 @@ impl MasterPanel {
         let fin = button("Finaliser le morceau", Some("awra-studio-ai-symbolic"), ButtonAppearance::Primary);
         fin.set_tooltip_text(Some("Voix traitées, place dans l'instru, équilibre, mastering : tout est annulable"));
         let c = s.clone();
-        fin.connect_clicked(move |_| c.borrow_mut().ask_ai_local("Finalise le son"));
+        fin.connect_clicked(move |_| c.borrow_mut().ask_ai("Finalise le son"));
         finish.append(&fin);
         let expl = label("L'IA traite les voix, fait de la place dans l'instru, équilibre les volumes puis calibre le mastering. Tu peux tout annuler ou ajuster ensuite.", Typography::Muted);
         expl.set_wrap(true);
@@ -59,7 +59,7 @@ impl MasterPanel {
                 "warm" => "mastering chaud",
                 _ => "mastering propre",
             };
-            c.borrow_mut().ask_ai_local(req);
+            c.borrow_mut().ask_ai(req);
         });
         let chain = label("", Typography::Muted);
         chain.set_wrap(true);

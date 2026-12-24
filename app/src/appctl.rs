@@ -1,6 +1,7 @@
 //! The whole application, for the agent: its state as JSON and every
 //! action a user could take by hand (on the UI thread).
 
+mod pitch;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -49,6 +50,10 @@ fn mode_name(m: u8) -> &'static str {
     MODES[m.min(2) as usize]
 }
 
+fn exclusive_name(x: u8) -> &'static str {
+    ["off", "mic", "both"][x.min(2) as usize]
+}
+
 /// Everything about the application besides the project.
 pub fn state(s: &Studio) -> Value {
     let p = &s.doc.project;
@@ -57,6 +62,15 @@ pub fn state(s: &Studio) -> Value {
     let set = &s.settings;
     let hist = &s.doc.history;
     json!({
+        "creation": {
+            "autotune":pitch::summary(s),
+            "instrument_id":s.create.sounds[0],"rack_id":s.create.sounds[1],
+            "target_s":s.span(),"voice":s.voice().map(|t|t.name.as_str()),
+            "guide_take":s.create.guide,"reference_s":s.create.ref_view.or(s.reference().and_then(|r|r.range)),
+            "takes":p.takes.iter().map(|(_,c)|json!({"id":c.id,"name":c.name,"start":c.start,"end":c.end()})).collect::<Vec<_>>(),
+            "preview":s.create.preview.as_ref().map(|p|&p.tx.label),
+            "working":s.create.job.as_ref().map(|j|&j.label),
+        },
         "transport": {
             "playing": e.is_playing(),
             "position_s": (e.position() * 100.0).round() / 100.0,
@@ -78,13 +92,16 @@ pub fn state(s: &Studio) -> Value {
             "chosen": {"input": set.audio_input, "output": set.audio_output, "no_input": set.no_input},
             "buffer_frames": set.buffer_frames,
             "monitor_mode": mode_name(set.monitor_mode),
+            "monitor_gain_db": set.monitor_gain_db,
             "monitor_armed": set.monitor_armed,
+            "exclusive": exclusive_name(set.exclusive),
+            "exclusive_now": {"input": e.exclusive_in, "output": e.exclusive_out},
             "monitor_latency_ms": e.monitor_latency_ms(set.monitor_mode).map(|x| x.round()),
             "monitored_track": s.monitor_target().and_then(name_of),
             "recording_latency_compensation_ms": set.latency_ms,
             "problem": e.last_error,
         },
-        "selection": {
+        "selection": { "workspace":s.chat_context(),
             "track": s.selected.and_then(|id| p.track(id).map(|t| json!({"id": id.to_string(), "name": t.name}))),
             "clip": s.selected_clip.map(|(t, c)| json!({"track": t.to_string(), "clip": c.to_string()})),
             "master_chain_shown": s.show_master_chain,
@@ -144,7 +161,74 @@ fn file_name(s: &Studio) -> String {
 /// Does one action (see studio_ai::tools::APP_ACTIONS).
 pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
     let a = sv(v, "action").ok_or("action manquante")?;
+    if a == "pitch_editor" {
+        return pitch::run(s,v).map_err(|e|e.to_string());
+    }
+    if s.dialogue.scope.as_ref().is_some_and(|sc|sc.range.is_some()) && !matches!(a.as_str(),"audition"|"compose_audio"|"import_generated_audio"|"play"|"pause"|"stop"|"seek"|"zoom_to_fit"|"toast"|"list_audio_devices"|"list_files"|"save"){
+        return Err("Passage protégé. Utilise audition ou demande de choisir Tout le morceau.".into());
+    }
     match a.as_str() {
+        "compose_audio"|"import_generated_audio"=>{
+ s.assistant_audio(&a,v).map_err(|e|e.to_string())?;
+ ok("Rendu lancé. Attends la préécoute avant de valider.")
+ }
+ "audition" => {
+            use crate::create::Page;
+            let mut sc=s.chat_scope();
+            if let Some(q)=sv(v,"track"){
+                let id=track_id(s,&json!({"track":q}))?;
+                if !sc.ids.is_empty()&&!sc.ids.contains(&id){return Err("Piste hors sélection".into())}
+                sc.ids=vec![id];
+            }
+            if let (Some(a),Some(b))=(fv(v,"start"),fv(v,"end")){
+                if !(a>=0. && b>a && b<=s.doc.project.duration()+0.001)||(s.dialogue.scope.is_some()||s.doc.project.loop_region.is_some())&&sc.range.is_some_and(|(lo,hi)|a<lo-0.00001||b>hi+0.00001){return Err("Passage hors sélection".into())}
+                sc.range=Some((a,b));
+            }
+            if let Some(i)=fv(v,"intensity").filter(|v|v.is_finite()){s.create.intensity=i.clamp(0.01,1.)}
+            let mode=sv(v,"mode").ok_or("mode manquant")?;
+            if mode=="library"{
+                if sc.route==1{return Err("Suno désactivé".into())}
+                let t=s.dialogue.current_mut();t.library=true;t.range=sc.range;t.results.clear();
+                return ok("Bouton de vérification disponible. Connexion à vérifier.");
+            }
+            if mode=="suno"{
+                let guide=sv(v,"guide").unwrap_or_else(||if s.dialogue.current().melody.is_some(){"previous".into()}else{"none".into()});
+                s.plan_suno(sv(v,"description").unwrap_or_default(),&guide,sc).map_err(|e|e.to_string())?;
+                return ok("Description prête dans le chat. Attends la confirmation de la dépense.");
+            }
+            if sc.range.is_some()&&matches!(mode.as_str(),"instrumental"|"take"){return Err("Choisis Tout le morceau pour cette action globale.".into())}
+            if s.create.job.is_some(){return Err("Un traitement est déjà en cours.".into())}
+            if matches!(mode.as_str(),"align"|"follow")&&s.chat_voices().len()>1&&sc.ids.len()>1{return Err("Sélectionne une voix à recaler à la fois.".into())}
+            let saved=(s.selected,s.create.focus,s.dialogue.scope.replace(sc.clone()));
+            s.selected=sc.ids.first().copied();
+            s.create.focus=Some(sc.range.unwrap_or((0.,s.doc.project.duration())));
+            let result=(||{
+            s.change_page(Page::Voice);
+            match mode.as_str(){
+                "align"=>s.timing(false),
+                "follow"=>s.timing(true),
+                "take"=>{s.change_page(Page::Sing);s.use_take(sv(v,"id").and_then(|x|x.parse().ok()).ok_or("prise manquante")?,true)}
+                "instrument"=>s.perform(&sv(v,"instrument").ok_or("Instrument manquant")?,None,v["params"].clone()),
+                "rack"=>s.try_rack(&sv(v,"id").unwrap_or_default(),&v["chain"]),
+                "trumpet"|"piano"|"bass"=>s.play_notes(&mode),
+                "instrumental"=>{
+                    s.change_page(Page::Music);
+                    s.create.brief=sv(v,"description").unwrap_or_default();
+                    s.generate(false)
+                }
+                "solo"=>s.solo_trial(),
+                "original"=>{s.audition(false);Ok(())}
+                "after"=>{s.audition(true);Ok(())}
+                "discard"=>{s.discard_preview();Ok(())}
+                "match"=>{s.change_page(Page::Example);s.chat_fx("match")}
+                _=>s.chat_fx(&mode)
+            }.map_err(|e|e.to_string())?;
+            ok("Préécoute demandée. Compare puis applique dans le chat.")
+            })();
+            (s.selected,s.create.focus,s.dialogue.scope)=saved;
+            let selection=(s.selected,s.span());if let Some(j)=&mut s.create.job{j.selection=selection;if j.chat.is_none(){j.chat=Some("Studio");}}
+            result
+        }
         // transport
         "play" => {
             if !s.engine.is_playing() {
@@ -153,14 +237,12 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             ok("Lecture.")
         }
         "pause" => {
-            if s.engine.is_playing() {
-                s.play_pause();
-            }
+            s.pause_here();
             ok("Pause.")
         }
         "stop" => {
             s.stop();
-            ok("Arrêt, retour au début.")
+            ok("Arrêt, retour au point de départ de la lecture.")
         }
         "seek" => {
             let t = fv(v, "time").ok_or("time (s) attendu")?;
@@ -389,6 +471,7 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
                 s.settings.buffer_frames = b as u32;
                 reopen = true;
             }
+            if let Some(db) = fv(v, "monitor_gain_db") {s.set_monitor_gain(db);}
             if let Some(m) = sv(v, "monitor_mode") {
                 let m = match m.as_str() {
                     "direct" | "0" => 0,
@@ -401,9 +484,18 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             if let Some(b) = bv(v, "monitor_armed") {
                 s.settings.monitor_armed = b;
             }
+            if let Some(x) = sv(v, "exclusive") {
+                s.settings.exclusive = match x.to_lowercase().as_str() {
+                    "off" | "none" | "non" | "aucun" | "0" | "false" => 0,
+                    "both" | "all" | "mic+output" | "micro et casque" | "2" => 2,
+                    "mic" | "micro" | "input" | "1" | "true" => 1,
+                    other => return Err(format!("exclusive : off, mic ou both (pas « {other} »)")),
+                };
+                // the devices follow at once when the microphone is in use
+                reopen |= s.engine.exclusive_asked != s.settings.device_choice(s.mic_in_use()).exclusive;
+            }
             if let Some(l) = fv(v, "latency_ms") {
-                s.settings.latency_ms = l;
-                s.engine.latency_ms = l;
+                s.remember_latency(l);
             }
             s.settings.save();
             let msg = if reopen { s.reopen_audio() } else { "Réglage audio appliqué.".into() };
@@ -578,6 +670,7 @@ fn match_device(q: &str, list: &[String]) -> Result<String, String> {
 /// Actions done on the agent's thread (no studio state needed).
 pub fn worker_action(v: &Value) -> Option<Result<Value, String>> {
     match sv(v, "action")?.as_str() {
+        "search_vst3"|"install_vst3"|"sound_library"|"save_sound"=>Some(crate::bank::tool(v).map_err(|e|format!("{e:#}"))),
         "list_audio_devices" => {
             let d = studio_engine::list_devices();
             Some(Ok(json!({"inputs": d.inputs, "outputs": d.outputs, "system_input": d.default_input, "system_output": d.default_output})))

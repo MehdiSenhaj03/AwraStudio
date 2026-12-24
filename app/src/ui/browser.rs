@@ -131,7 +131,7 @@ impl Panel for BrowserPanel {
             let inspire = button("S'en inspirer", Some("awra-studio-ai-symbolic"), ButtonAppearance::Primary);
             let name = r.name.clone();
             let c = self.s.clone();
-            inspire.connect_clicked(move |_| c.borrow_mut().ask_ai_local(&format!("Inspire-toi de la référence {name} pour ma voix")));
+            inspire.connect_clicked(move |_| c.borrow_mut().ask_ai(&format!("Inspire-toi de la référence {name} pour ma voix")));
             let analyse = button("Écouter l'analyse", None, ButtonAppearance::Ghost);
             let (c, name) = (self.s.clone(), r.name.clone());
             analyse.connect_clicked(move |_| c.borrow_mut().ask_ai(&format!("Analyse la référence « {name} » et dis-moi ce qui caractérise son son")));

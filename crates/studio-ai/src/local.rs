@@ -104,6 +104,13 @@ pub fn plan(p: &Project, request: &str, selected: Option<Id>) -> Vec<Step> {
         return vec![step("undo_last_ai", json!({}), "J'annule ma dernière intervention.")];
     }
 
+    // A diagnostic must not turn into a mix edit just because it mentions the mix.
+    if has(&t, &["analyse", "diagnostic", "verifie", "ecoute", "ton avis"])
+        && has(&t, &["mix", "rendu", "morceau", "orchestre"])
+        && !has(&t,&["puis mixe","et mixe","puis corrige","et corrige"]) {
+        return vec![step("analyze_mix",json!({}),"")];
+    }
+
     // interface
     let layout_words = has(&t, &["interface", "espace de travail", "workspace", "a droite", "a gauche", "en bas", "agrandi", "plus grand", "reduis", "plus petit", "affiche", "montre", "cache", "masque", "simplifi", "panneau", "sous ma piste", "sous la piste", "dispos"]);
     if layout_words {
@@ -357,6 +364,7 @@ pub fn run_with_progress(host: &mut dyn StudioHost, request: &str, selected: Opt
         progress(&crate::agent::tool_progress(st.tool));
         let o: ToolOutcome = tools::execute(st.tool, &st.args, host);
         if o.error {
+            if lines.last()==Some(&o.output) {break;}
             lines.push(o.output);
             continue;
         }
@@ -365,6 +373,14 @@ pub fn run_with_progress(host: &mut dyn StudioHost, request: &str, selected: Opt
         }
         // add what the tools found
         if let Ok(v) = serde_json::from_str::<Value>(&o.output) {
+            if st.tool=="analyze_mix" {
+                let tracks=v["tracks"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let audible=tracks.iter().filter(|t|t["in_mix"]==true).count();
+                let muted=tracks.iter().filter(|t|t["in_mix"]==false).filter_map(|t|t["track"].as_str()).collect::<Vec<_>>();
+                lines.push(format!("Mesure locale · {} pistes analysées, {audible} dans le mix.",tracks.len()));
+                if !muted.is_empty(){lines.push(format!("Hors du mix (solo ou sourdine) · {}",muted.join(", ")));}
+                if let Some(level)=v["mix"]["loudness_lufs"].as_f64(){lines.push(format!("Niveau du mix · {level:.1} LUFS"));}
+            }
             // listening to the beat for its key: its diagnostic is noise here
             let key_only = st.tool == "analyze_track" && v.pointer("/analysis/tempo_bpm").is_some_and(|t| t.is_number());
             if let Some(d) = v.get("diagnostic").filter(|_| !key_only) {
@@ -490,15 +506,33 @@ fn app_request(host: &mut dyn StudioHost, t: &str) -> Option<String> {
     let change = change || (!asks && has(t, &["passe ", "mets ", "met ", "veux ", "vers "]));
     let output_words = has(t, &["sortie", "casque", "haut-parleur", "haut parleur", "enceinte", "ecoute sur", "son sort"]);
 
+    // exclusive mode (Windows): the devices for the studio alone while singing
+    if has(t, &["exclusif", "exclusive"]) {
+        let level = if has(t, &["desactive", "coupe", "enleve", "arrete", "sans ", "partage", "plus de mode"]) {
+            "off"
+        } else if has(t, &["casque", "sortie", "tout", "les deux", "maximum"]) {
+            "both"
+        } else {
+            "mic"
+        };
+        return Some(match host.app_action(&json!({"action": "set_audio", "exclusive": level})) {
+            Err(e) => format!("Impossible : {e}"),
+            Ok(_) if level == "off" => "Mode exclusif désactivé : micro et casque restent partagés avec les autres applications.".into(),
+            Ok(_) if level == "both" => "Mode exclusif micro + casque : dès qu'une piste est armée, Awra Studio les prend pour lui seul (le retour le plus court ; le son des autres applications est coupé pendant ce temps, rendu 3 s après).".into(),
+            Ok(_) => "Mode exclusif micro : dès qu'une piste est armée, le micro est réservé à Awra Studio (retour plus court ; les autres applications ne l'ont plus pendant ce temps, rendu 3 s après).".into(),
+        });
+    }
+
     // latency of the return / monitoring
     if has(t, &["latence", "retour micro", "retour casque", "retour de voix", "delai", "decalage"]) && !has(t, &["clip", "piste"]) {
         if has(t, &["reduis", "baisse", "diminue", "plus rapide", "moins", "optimise", "minimum", "instantan", "supprime", "enleve"]) {
             let r = host.app_action(&json!({"action": "set_audio", "buffer_frames": 64, "monitor_mode": if has(t, &["effet", "autotune"]) { "low_latency" } else { "direct" }}));
             let ms = r.as_ref().ok().and_then(|v| v.get("latency_ms")).and_then(Value::as_f64);
             return Some(format!(
-                "Retour au plus court : tampon de 64 échantillons{}.{}",
+                "Retour au plus court : tampon de 64 échantillons{}.{}{}",
                 if has(t, &["effet", "autotune"]) { ", effets en faible latence" } else { " et retour direct (ta voix telle quelle, sans attendre les effets)" },
-                ms.map(|m| format!(" Latence micro → casque ≈ {m:.0} ms.")).unwrap_or_default()
+                ms.map(|m| format!(" Latence micro → casque ≈ {m:.0} ms.")).unwrap_or_default(),
+                if cfg!(windows) { " Pour descendre encore, dis « mode exclusif » (le micro réservé à Awra Studio pendant que tu chantes)." } else { "" }
             ));
         }
         let a = host.app_state().ok()?;
@@ -686,6 +720,7 @@ mod tests {
     fn understands_the_vision_examples() {
         let p = proj();
         assert_eq!(tools_of(&p, "Rends ma voix plus propre."), ["build_vocal_chain"]);
+        assert_eq!(tools_of(&p, "Analyse le mix"), ["analyze_mix"]);
         assert_eq!(tools_of(&p, "Mets-moi un autotune bien calibré."), ["set_effect"]);
         assert_eq!(tools_of(&p, "Ma voix est trop étouffée, corrige ça."), ["set_effect"]);
         assert_eq!(tools_of(&p, "Fais ressortir les adlibs.")[0], "set_track");

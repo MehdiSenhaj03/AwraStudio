@@ -251,14 +251,25 @@ impl Document {
         Ok((id, file))
     }
 
+    /// Name a future asset without touching the project or its files.
+    pub fn asset_identity(bytes: &[u8], ext: &str) -> (AssetId, String) {
+        let id = blake3::hash(bytes).to_hex().to_string();
+        let file = format!("{}.{ext}", &id[..24]);
+        (id, file)
+    }
+
     /// Stores bytes as an asset (recorded takes, collaborators' files).
     pub fn store_asset_bytes(&mut self, bytes: &[u8], ext: &str) -> anyhow::Result<(AssetId, String)> {
         let dir = self.ensure_dir()?;
-        let id = blake3::hash(bytes).to_hex().to_string();
-        let file = format!("{}.{ext}", &id[..24]);
+        let (id, file) = Self::asset_identity(bytes, ext);
         let dst = dir.join("assets").join(&file);
         if !dst.exists() {
-            std::fs::write(&dst, bytes)?;
+            let tmp = dst.with_extension(format!("{}.tmp", crate::model::new_id()));
+            let write = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &dst));
+            if let Err(e) = write {
+                let _ = std::fs::remove_file(tmp);
+                return Err(e.into());
+            }
         }
         Ok((id, file))
     }

@@ -23,6 +23,8 @@ pub type AssetStore = HashMap<AssetId, Arc<AudioBuffer>>;
 pub type ProcessorFactory = dyn Fn(&EffectSlot, f64, usize) -> Option<Box<dyn Processor>>;
 
 pub struct SlotNode {
+    pitch_curve: Vec<(i64,i64,u8,f64)>,
+    lanes: Vec<studio_core::model::PitchLane>,
     pub id: Id,
     pub enabled: bool,
     pub proc: Option<Box<dyn Processor>>,
@@ -98,6 +100,8 @@ impl MixGraph {
             chain
                 .iter()
                 .map(|s| SlotNode {
+                    lanes:s.pitch_lanes.clone(),
+                    pitch_curve: s.pitch_curve.iter().map(|r|(to_frames(r.start),to_frames(r.end),r.note,r.amount)).collect(),
                     id: s.id,
                     enabled: s.enabled,
                     proc: if fresh { make_proc(s, sr, project.bpm, factory) } else { None },
@@ -389,7 +393,33 @@ impl MixGraph {
                 for s in t.chain.iter_mut() {
                     if s.enabled {
                         if let Some(p) = s.proc.as_mut() {
-                            p.process(l, r);
+                            if s.pitch_curve.is_empty() {
+                                p.set_pitch_target(None);
+                                p.set_retune_ms(None);
+                                p.process(l,r);
+                            } else {
+                                let mut i=0;
+                                while i<n {
+                                    let frame=pos+i as i64;
+                                    let idx=s.pitch_curve.partition_point(|x|x.1<=frame);
+                                    let (end,target)=match s.pitch_curve.get(idx){
+                                        Some(&(a,_,_,_)) if frame<a=>(a,None),
+                                        Some(&(start,z,key,amount))=>(z,Some((start,key,amount))),
+                                        None=>(pos+n as i64,None)
+                                    };
+                                    let j=(end.min(pos+n as i64)-pos).max(i as i64+1) as usize;
+                                    let time=frame as f64/self.sr;
+                                    let lane=s.lanes.iter().rev().find(|l|time>=l.span.0 && time<l.span.1);
+                                    let j=if s.lanes.is_empty(){j}else{j.min(i+32)};
+                                    p.set_pitch_target(target.map(|(start,key,amount)|{
+                                        let note=lane.and_then(|l|l.target(time,start as f64/self.sr)).unwrap_or(key as f64);
+                                        (note,amount*lane.map_or(1.,|l|l.intensity(time)))
+                                    }).or_else(||lane.and_then(|l|l.gap_target(time).map(|note|(note,l.intensity(time))))));
+                                    p.set_retune_ms(lane.map(|l|l.speed_ms));
+                                    p.process(&mut l[i..j],&mut r[i..j]);
+                                    i=j;
+                                }
+                            }
                             let gr = p.reduction_db();
                             if gr > 0.0 {
                                 self.meters.reductions.push((s.id, gr));
@@ -590,6 +620,60 @@ mod tests {
         });
         p.tracks.push(t);
         (p, assets)
+    }
+
+    #[test]
+    fn pitch_keys_drive_the_rendered_voice(){
+        use studio_core::model::{PitchLane,PitchKey,PitchShape,PitchRegion};
+        let(mut p,a)=project_with_tone();
+        let sr=p.sample_rate as f32;
+        // The editor disables automatic correction outside its manual regions.
+        let mut slot=EffectSlot::new(EffectKind::Autotune).with("amount",0.);
+        slot.pitch_curve.push(PitchRegion{start:0.5,end:1.5,note:69,amount:1.});
+        let mut lane=PitchLane{voiced_only:false,span:(0.5,1.5),strength:1.,speed_ms:1.,targets:vec![],keys:vec![
+            PitchKey{time:0.5,value:0.,shape:PitchShape::Hold},
+            PitchKey{time:0.8,value:1.,shape:PitchShape::Smooth}],sections:vec![]};
+        lane.set_section(1.15,1.5,0.);
+        slot.pitch_lanes.push(lane);
+        let raw=render_range(&p,&a,None,0.,1.5);
+        p.tracks[0].effects.push(slot);
+        let out=render_range(&p,&a,None,0.,1.5);
+        let i=|t:f32|(t*sr)as usize;
+        assert_eq!(raw.channels[0][..i(0.79)],out.channels[0][..i(0.79)]);
+        assert_eq!(raw.channels[0][i(1.2)..],out.channels[0][i(1.2)..]);
+        let mut yin=crate::pitch::Yin::new(70.,1000.);
+        let w=yin.window(sr);
+        let (hz,_)=yin.detect(&out.channels[0][i(0.95)..i(0.95)+w],sr).unwrap();
+        assert!((hz-440.).abs()<5.,"{hz}");
+        let lane=&mut p.tracks[0].effects[0].pitch_lanes[0];
+        lane.targets=vec![PitchKey{time:0.60,value:69.,shape:PitchShape::Linear},PitchKey{time:0.90,value:72.,shape:PitchShape::Hold}];
+        assert_eq!(lane.target(0.55,0.5),None);
+        assert_eq!(lane.target(0.75,0.5),Some(70.5));
+        let edited=render_range(&p,&a,None,0.,1.5);
+        let (hz,_)=yin.detect(&edited.channels[0][i(0.95)..i(0.95)+w],sr).unwrap();
+        assert!((hz-523.25).abs()<7.,"{hz}");
+        assert_eq!(raw.channels[0][i(1.2)..],edited.channels[0][i(1.2)..]);
+    }
+
+    #[test]
+    fn manual_pitch_only_in_requested_region() {
+        let (mut project,assets)=project_with_tone();
+        let before=render_range(&project,&assets,None,0.,1.5);
+        let mut tune=EffectSlot::new(EffectKind::Autotune).with("amount",0.).with("speed",1.);
+        tune.pitch_curve=vec![
+            studio_core::model::PitchRegion{start:0.72,end:1.04,note:69,amount:1.},
+            studio_core::model::PitchRegion{start:1.04,end:1.4,note:69,amount:0.}
+        ];
+        project.tracks[0].effects.push(tune);
+        let after=render_range(&project,&assets,None,0.,1.5);
+        let sr=project.sample_rate as f32;
+        let i=|t:f32|(t*sr)as usize;
+        assert_eq!(before.channels[0][..i(0.7)],after.channels[0][..i(0.7)]);
+        assert_eq!(before.channels[0][i(1.1)..],after.channels[0][i(1.1)..]);
+        let mut yin=crate::pitch::Yin::new(70.,1000.);
+        let w=yin.window(sr);
+        let (hz,_)=yin.detect(&after.channels[0][i(0.88)..i(0.88)+w],sr).unwrap();
+        assert!((hz-440.).abs()<5.,"{hz}");
     }
 
     #[test]

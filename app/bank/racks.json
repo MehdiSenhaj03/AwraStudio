@@ -1,0 +1,731 @@
+[
+ {
+  "id": "rack:0",
+  "group": "Chaînes vocales",
+  "name": "Intime · sec",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.21,
+     "amount": 0.56,
+     "humanize": 0.88
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   }
+  ]
+ },
+ {
+  "id": "rack:1",
+  "group": "Chaînes vocales",
+  "name": "Intime · studio",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.21,
+     "amount": 0.56,
+     "humanize": 0.88
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "reverb": {
+     "mix": 0.12,
+     "size": 0.33
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:2",
+  "group": "Chaînes vocales",
+  "name": "Intime · large",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.21,
+     "amount": 0.56,
+     "humanize": 0.88
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.24,
+     "size": 0.72
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:3",
+  "group": "Chaînes vocales",
+  "name": "Intime · rêve",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.21,
+     "amount": 0.56,
+     "humanize": 0.88
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "delay": {
+     "sync": 3,
+     "mix": 0.22
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.36,
+     "size": 0.98
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:4",
+  "group": "Chaînes vocales",
+  "name": "Pop · sec",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.63,
+     "amount": 0.93,
+     "humanize": 0.35
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   }
+  ]
+ },
+ {
+  "id": "rack:5",
+  "group": "Chaînes vocales",
+  "name": "Pop · studio",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.63,
+     "amount": 0.93,
+     "humanize": 0.35
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "reverb": {
+     "mix": 0.12,
+     "size": 0.33
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:6",
+  "group": "Chaînes vocales",
+  "name": "Pop · large",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.63,
+     "amount": 0.93,
+     "humanize": 0.35
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.24,
+     "size": 0.72
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:7",
+  "group": "Chaînes vocales",
+  "name": "Pop · rêve",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.63,
+     "amount": 0.93,
+     "humanize": 0.35
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "delay": {
+     "sync": 3,
+     "mix": 0.22
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.36,
+     "size": 0.98
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:8",
+  "group": "Chaînes vocales",
+  "name": "Rap mélodique · sec",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.84,
+     "amount": 1,
+     "humanize": 0.13
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   }
+  ]
+ },
+ {
+  "id": "rack:9",
+  "group": "Chaînes vocales",
+  "name": "Rap mélodique · studio",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.84,
+     "amount": 1,
+     "humanize": 0.13
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "reverb": {
+     "mix": 0.12,
+     "size": 0.33
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:10",
+  "group": "Chaînes vocales",
+  "name": "Rap mélodique · large",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.84,
+     "amount": 1,
+     "humanize": 0.13
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.24,
+     "size": 0.72
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:11",
+  "group": "Chaînes vocales",
+  "name": "Rap mélodique · rêve",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 0.84,
+     "amount": 1,
+     "humanize": 0.13
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "delay": {
+     "sync": 3,
+     "mix": 0.22
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.36,
+     "size": 0.98
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:12",
+  "group": "Chaînes vocales",
+  "name": "Robot · sec",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 1,
+     "amount": 1,
+     "humanize": 0
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   }
+  ]
+ },
+ {
+  "id": "rack:13",
+  "group": "Chaînes vocales",
+  "name": "Robot · studio",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 1,
+     "amount": 1,
+     "humanize": 0
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "reverb": {
+     "mix": 0.12,
+     "size": 0.33
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:14",
+  "group": "Chaînes vocales",
+  "name": "Robot · large",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 1,
+     "amount": 1,
+     "humanize": 0
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.24,
+     "size": 0.72
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:15",
+  "group": "Chaînes vocales",
+  "name": "Robot · rêve",
+  "chain": [
+   {
+    "autotune": {
+     "speed": 1,
+     "amount": 1,
+     "humanize": 0
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 78,
+     "lowmid_gain": -1.6
+    }
+   },
+   {
+    "compressor": {
+     "ratio": 2.6,
+     "threshold_db": -21
+    }
+   },
+   {
+    "deesser": {}
+   },
+   {
+    "doubler": {
+     "mix": 0.19
+    }
+   },
+   {
+    "delay": {
+     "sync": 3,
+     "mix": 0.22
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.36,
+     "size": 0.98
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:16",
+  "group": "Chaînes vocales",
+  "name": "Téléphone",
+  "chain": [
+   {
+    "eq": {
+     "hp_freq": 470,
+     "low_gain": -14,
+     "mid_gain": 7
+    }
+   },
+   {
+    "saturation": {
+     "tone": -0.7,
+     "drive_db": 14
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:17",
+  "group": "Chaînes vocales",
+  "name": "Lo-fi",
+  "chain": [
+   {
+    "saturation": {
+     "tone": -0.9,
+     "drive_db": 10
+    }
+   },
+   {
+    "delay": {
+     "sync": 0,
+     "time_ms": 85,
+     "mix": 0.15
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:18",
+  "group": "Chaînes vocales",
+  "name": "Adlibs larges",
+  "chain": [
+   {
+    "doubler": {
+     "mix": 0.55,
+     "width": 1
+    }
+   },
+   {
+    "delay": {
+     "sync": 3,
+     "mix": 0.24
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.28
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:19",
+  "group": "Chaînes vocales",
+  "name": "Nettoyage doux",
+  "chain": [
+   {
+    "denoise": {
+     "amount": 0.32
+    }
+   },
+   {
+    "eq": {
+     "hp_freq": 80
+    }
+   },
+   {
+    "deesser": {}
+   }
+  ]
+ },
+ {
+  "id": "rack:20",
+  "group": "Chaînes vocales",
+  "name": "Refrain puissant",
+  "chain": [
+   {
+    "compressor": {
+     "ratio": 4
+    }
+   },
+   {
+    "saturation": {
+     "mix": 0.14
+    }
+   },
+   {
+    "doubler": {
+     "mix": 0.3
+    }
+   },
+   {
+    "limiter": {
+     "gain_db": 3
+    }
+   }
+  ]
+ },
+ {
+  "id": "rack:21",
+  "group": "Chaînes vocales",
+  "name": "À la tierce",
+  "chain": [
+   {
+    "autotune": {
+     "harmony": 2,
+     "speed": 0.8
+    }
+   },
+   {
+    "reverb": {
+     "mix": 0.17
+    }
+   }
+  ]
+ }
+]

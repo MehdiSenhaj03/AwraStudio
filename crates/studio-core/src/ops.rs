@@ -90,6 +90,8 @@ pub enum Op {
     RemoveMarker { id: Id },
 
     AddReference { reference: Reference },
+    SaveTake { track: Id, clip: Clip },
+    ForgetTake { id: Id },
     RemoveReference { id: Id },
 
     AddVariant { variant: MixVariant },
@@ -183,7 +185,7 @@ impl Op {
                     TrackField::Kind(v) => TrackField::Kind(std::mem::replace(&mut t.kind, v)),
                     TrackField::Color(v) => TrackField::Color(std::mem::replace(&mut t.color, v)),
                     TrackField::VolumeDb(v) => {
-                        TrackField::VolumeDb(std::mem::replace(&mut t.volume_db, v.clamp(-96.0, 12.0)))
+                        TrackField::VolumeDb(std::mem::replace(&mut t.volume_db, v.clamp(-96.0, 24.0)))
                     }
                     TrackField::Pan(v) => TrackField::Pan(std::mem::replace(&mut t.pan, v.clamp(-1.0, 1.0))),
                     TrackField::Mute(v) => TrackField::Mute(std::mem::replace(&mut t.mute, v)),
@@ -326,6 +328,17 @@ impl Op {
             Op::RemoveMarker { id } => {
                 let Some(i) = p.markers.iter().position(|m| m.id == id) else { return err("marqueur introuvable") };
                 Op::AddMarker { marker: p.markers.remove(i) }
+            }
+            Op::SaveTake {track,clip} => {
+                let id=clip.id;
+                if p.takes.iter().any(|(_,c)| c.id==id){return err("prise déjà présente")}
+                p.takes.push((track,clip));
+                Op::ForgetTake{id}
+            }
+            Op::ForgetTake{id}=>{
+                let Some(i)=p.takes.iter().position(|(_,c)| c.id==id) else{return err("prise introuvable")};
+                let (track,clip)=p.takes.remove(i);
+                Op::SaveTake{track,clip}
             }
             Op::AddReference { reference } => {
                 let id = reference.id;

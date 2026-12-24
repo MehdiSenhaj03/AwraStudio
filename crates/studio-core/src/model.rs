@@ -71,7 +71,88 @@ pub enum Actor {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PitchKey {
+    pub time:f64,
+    pub value:f64,
+    pub shape:PitchShape,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PitchShape { Linear, Smooth, In, Out, Hold, Bezier(f64,f64) }
+
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct PitchLane {
+    pub span:(f64,f64),
+    pub strength:f64,
+    pub speed_ms:f64,
+    pub keys:Vec<PitchKey>,
+    /// Absolute MIDI targets, independent of the normalized strength envelope.
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub targets:Vec<PitchKey>,
+    /// Targets seeded from detected notes must not extend across unvoiced gaps.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub voiced_only:bool,
+    pub sections:Vec<(f64,f64,f64)>,
+}
+impl PitchLane {
+    /// Between anchors follow the drawn melody. The last anchor finishes its syllable.
+    pub fn target(&self,t:f64,region_start:f64)->Option<f64>{
+        let first=self.targets.first()?;
+        let last=self.targets.last()?;
+        if t<first.time || (t>last.time && region_start>last.time) {return None;}
+        Some(Self::sample(&self.targets,t,127.))
+    }
+    pub fn gap_target(&self,t:f64)->Option<f64>{
+        if self.voiced_only {None} else {self.target(t,t)}
+    }
+    pub fn value(&self,t:f64)->f64 {Self::sample(&self.keys,t,1.)}
+    fn sample(keys:&[PitchKey],t:f64,max:f64)->f64 {
+        let i=keys.partition_point(|p|p.time<=t);
+        if i==0{return keys.first().map_or(1.,|p|p.value)}
+        let a=&keys[i-1];
+        let Some(b)=keys.get(i) else{return a.value};
+        let u=((t-a.time)/(b.time-a.time).max(1e-9)).clamp(0.,1.);
+        let v=1.-u;
+        let f=match a.shape{
+            PitchShape::Hold=>0.,
+            PitchShape::Linear=>u,
+            PitchShape::In=>u*u,
+            PitchShape::Out=>1.-v*v,
+            PitchShape::Smooth=>u*u*(3.-2.*u),
+            PitchShape::Bezier(x,y)=>return (a.value*v*v*v+3.*x*v*v*u+3.*y*v*u*u+b.value*u*u*u).clamp(0.,max),
+        };
+        a.value+(b.value-a.value)*f
+    }
+    pub fn intensity(&self,t:f64)->f64 {
+        let i=self.sections.partition_point(|s|s.1<=t);
+        let local=self.sections.get(i).filter(|s|s.0<=t).map_or(self.strength,|s|s.2);
+        (self.value(t)*local).clamp(0.,1.)
+    }
+    pub fn set_section(&mut self,a:f64,b:f64,value:f64){
+        let mut next=Vec::new();
+        for &(l,r,v) in &self.sections{
+            if l<a{next.push((l,r.min(a),v));}
+            if r>b{next.push((l.max(b),r,v));}
+        }
+        if value>=0. && b>a{next.push((a,b,value.clamp(0.,1.)));}
+        next.sort_by(|x,y|x.0.total_cmp(&y.0));
+        self.sections=next;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PitchRegion {
+    pub start: f64,
+    pub end: f64,
+    pub note: u8,
+    pub amount: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectSlot {
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub pitch_curve: Vec<PitchRegion>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub pitch_lanes: Vec<PitchLane>,
     pub id: Id,
     pub kind: EffectKind,
     pub enabled: bool,
@@ -92,7 +173,7 @@ impl EffectSlot {
             .iter()
             .map(|p| (p.id.to_string(), p.default))
             .collect();
-        EffectSlot { id: new_id(), kind, enabled: true, params, plugin_state: None, added_by: Actor::User }
+        EffectSlot { pitch_lanes: vec![], pitch_curve: vec![], id: new_id(), kind, enabled: true, params, plugin_state: None, added_by: Actor::User }
     }
     pub fn with(mut self, param: &str, value: f64) -> EffectSlot {
         self.params.insert(param.to_string(), value);
@@ -152,6 +233,9 @@ pub struct Track {
     pub armed: bool,
     pub effects: Vec<EffectSlot>,
     pub clips: Vec<Clip>,
+    /// Optional source pattern for a rendered keyboard part, one step per half-beat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub melody: Vec<Option<u8>>,
     /// The participant this track belongs to (collaboration), if any.
     #[serde(default)]
     pub owner: Option<String>,
@@ -175,6 +259,7 @@ impl Track {
             armed: false,
             effects: Vec::new(),
             clips: Vec::new(),
+            melody: Vec::new(),
             owner: None,
         }
     }
@@ -242,6 +327,8 @@ pub struct Marker {
 /// A reference track the AI can learn an aesthetic from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reference {
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
     pub id: Id,
     pub asset: AssetId,
     pub name: String,
@@ -292,6 +379,9 @@ pub struct Project {
     pub lyrics: Vec<LyricSection>,
     pub markers: Vec<Marker>,
     pub references: Vec<Reference>,
+    /// Alternate performances, independent from the audible comp.
+    #[serde(default)]
+    pub takes: Vec<(Id, Clip)>,
     pub variants: Vec<MixVariant>,
     /// Loop region (s).
     #[serde(default)]
@@ -322,6 +412,7 @@ impl Project {
             lyrics: Vec::new(),
             markers: Vec::new(),
             references: Vec::new(),
+            takes: Vec::new(),
             variants: Vec::new(),
             loop_region: None,
         }

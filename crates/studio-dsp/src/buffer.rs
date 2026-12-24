@@ -48,6 +48,9 @@ impl AudioBuffer {
         let b = (((start + length) * self.sample_rate as f64) as usize).min(self.frames());
         AudioBuffer { sample_rate: self.sample_rate, channels: self.channels.iter().map(|c| c[a..b].to_vec()).collect() }
     }
+    pub fn into_sample_rate(self, rate: u32) -> AudioBuffer {
+        if self.sample_rate == rate { self } else { self.resampled(rate) }
+    }
     pub fn resampled(&self, rate: u32) -> AudioBuffer {
         if rate == self.sample_rate {
             return self.clone();
@@ -145,6 +148,9 @@ fn sinc(x: f64) -> f64 {
 
 /// Windowed-sinc resampling (Blackman window, 32 zero crossings).
 pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == 0 || to == 0 {
+        return Vec::new();
+    }
     if from == to || input.is_empty() {
         return input.to_vec();
     }
@@ -152,21 +158,69 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     let out_len = ((input.len() as f64) * ratio).round() as usize;
     let cutoff = ratio.min(1.0) * 0.95;
     let half = 32.0 / cutoff;
+    // The fractional position repeats after to/gcd(from,to) samples.
+    // 44.1 -> 48 kHz needs just 160 different Blackman-windowed kernels.
+    let (mut gcd, mut rem) = (from, to);
+    while rem != 0 {
+        (gcd, rem) = (rem, gcd % rem);
+    }
+    let period = (to / gcd) as usize;
+    let stride = (from / gcd) as usize;
     let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
+    let coefficient = |x: f64| {
+        let w = 0.42 + 0.5 * (PI * x / half).cos() + 0.08 * (2.0 * PI * x / half).cos();
+        cutoff * sinc(cutoff * x) * w
+    };
+    // Use direct evaluation for very short inputs, unusual sample rates and
+    // partial windows at either edge. No padding or delay is introduced.
+    let direct = |i: usize| {
         let center = i as f64 / ratio;
         let a = (center - half).ceil().max(0.0) as usize;
         let b = ((center + half).floor() as usize).min(input.len() - 1);
         let mut acc = 0.0;
         let mut norm = 0.0;
         for (j, &s) in input.iter().enumerate().take(b + 1).skip(a) {
-            let x = j as f64 - center;
-            let w = 0.42 + 0.5 * (PI * x / half).cos() + 0.08 * (2.0 * PI * x / half).cos();
-            let k = cutoff * sinc(cutoff * x) * w;
+            let k = coefficient(j as f64 - center);
             acc += s as f64 * k;
             norm += k;
         }
-        out.push(if norm.abs() > 1e-9 { (acc / norm) as f32 } else { 0.0 });
+        if norm.abs() > 1e-9 { (acc / norm) as f32 } else { 0.0 }
+    };
+    if period == 0 || period > out_len / 2 || period as f64 * (2.0 * half + 1.0) > 262144.0 {
+        return (0..out_len).map(direct).collect();
+    }
+    let kernels: Vec<_> = (0..period).map(|i| {
+        let center = i as f64 / ratio;
+        let first = (center - half).ceil() as isize;
+        let last = (center + half).floor() as isize;
+        let mut weights: Vec<_> = (first..=last).map(|j| coefficient(j as f64 - center)).collect();
+        let norm: f64 = weights.iter().sum();
+        for w in &mut weights {
+            *w /= norm;
+        }
+        (first, weights)
+    }).collect();
+    for block in (0..out_len).step_by(period) {
+        let base = (block / period * stride) as isize;
+        for (offset, weights) in kernels.iter().take(out_len - block) {
+            let a = base + offset;
+            if a < 0 || a as usize + weights.len() > input.len() {
+                out.push(direct(out.len()));
+                continue;
+            }
+            let samples = &input[a as usize..a as usize + weights.len()];
+            let mut sum = [0.0; 4];
+            for (s, w) in samples.chunks_exact(4).zip(weights.chunks_exact(4)) {
+                for k in 0..4 {
+                    sum[k] += s[k] as f64 * w[k];
+                }
+            }
+            let mut acc = sum.iter().sum::<f64>();
+            for j in (weights.len() / 4 * 4)..weights.len() {
+                acc += samples[j] as f64 * weights[j];
+            }
+            out.push(acc as f32);
+        }
     }
     out
 }
@@ -174,6 +228,32 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polyphase_matches_direct_filter_including_edges() {
+        for (from,to) in [(44100,48000),(48000,44100),(96000,48000),(16000,48000),(48000,16000),(8000,44100),(44117,48000)] {
+            let x: Vec<_> = (0..2309).map(|i| ((i * 43 % 509) as f32 / 254.0) - 1.0).collect();
+            let y = resample(&x, from, to);
+            let ratio = to as f64 / from as f64;
+            let cutoff = ratio.min(1.0) * 0.95;
+            let half = 32.0 / cutoff;
+            assert_eq!(y.len(), (x.len() as f64 * ratio).round() as usize);
+            for (i, &got) in y.iter().enumerate() {
+                let center = i as f64 / ratio;
+                let mut sum = 0.;
+                let mut norm = 0.;
+                let a = (center - half).ceil().max(0.) as usize;
+                let b = ((center + half).floor() as usize).min(x.len() - 1);
+                for j in a..=b {
+                    let d = j as f64 - center;
+                    let k = cutoff * sinc(cutoff*d) * (0.42 + 0.5*(PI*d/half).cos() + 0.08*(2.*PI*d/half).cos());
+                    sum += x[j] as f64*k;
+                    norm += k;
+                }
+                assert!((got - (sum/norm) as f32).abs() < 1e-6, "{from} -> {to} at {i}");
+            }
+        }
+    }
 
     #[test]
     fn resample_keeps_tone() {

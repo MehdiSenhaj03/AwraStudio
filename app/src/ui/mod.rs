@@ -5,6 +5,8 @@ pub mod appearance;
 pub mod audio;
 pub mod assistant;
 pub mod browser;
+pub mod create;
+mod controls;
 pub mod effects;
 pub mod header;
 pub mod history;
@@ -184,12 +186,14 @@ pub fn fmt_time(t: f64) -> String {
     format!("{:02}:{:04.1}", (t / 60.0) as u32, t % 60.0)
 }
 
-pub const PRESETS: [(&str, &str, &str); 6] = [
+pub const PRESETS: [(&str, &str, &str); 8] = [
+    ("create", "Créer · chat à droite", "h(0.685,v(0.420,timeline,create),t(0,assistant,lyrics))"),
     ("default", "Par défaut", "h(0.735,v(0.640,timeline,effects),t(0,assistant,lyrics))"),
     ("recording", "Enregistrement voix", "h(0.700,v(0.600,timeline,effects),v(0.560,lyrics,assistant))"),
     ("writing", "Écriture", "h(0.520,lyrics,v(0.450,timeline,assistant))"),
     ("mixing", "Mixage", "h(0.760,v(0.520,timeline,h(0.580,mixer,effects)),t(0,master,assistant))"),
     ("minimal", "Minimal", "h(0.760,v(0.700,timeline,effects),assistant)"),
+    ("compact", "Créer · chat en bas", "v(0.420,timeline,h(0.685,create,t(0,assistant,lyrics)))"),
     ("session", "À plusieurs", "h(0.720,v(0.640,timeline,effects),t(0,session,lyrics,assistant))"),
 ];
 
@@ -205,6 +209,8 @@ pub fn new_project_studio(s: &mut crate::studio::Studio) {
 pub fn preset(name: &str) -> Option<DockNode> {
     let n = name.to_lowercase();
     let key = match n.as_str() {
+        "compact" => "compact",
+        "create"|"créer"|"creation"|"création" => "create",
         x if x.contains("record") || x.contains("enregistr") || x.contains("voix") => "recording",
         x if x.contains("writ") || x.contains("écri") || x.contains("ecri") || x.contains("parole") => "writing",
         x if x.contains("mix") => "mixing",
@@ -220,6 +226,7 @@ pub struct Ui {
     pub dock: Dock,
     pub toasts: awra::ToastOverlay,
     panels: Vec<Rc<dyn Panel>>,
+    panel_names: Vec<String>,
     header: Rc<header::HeaderUi>,
     timeline: Rc<timeline::TimelinePanel>,
     effects: Rc<effects::EffectsPanel>,
@@ -240,6 +247,7 @@ impl Ui {
         let timeline = timeline::TimelinePanel::new(s);
         let effects = effects::EffectsPanel::new(s, &window);
         let panels: Vec<(&str, &str, Rc<dyn Panel>)> = vec![
+            ("create", "Créer", create::CreatePanel::new(s,&window)),
             ("timeline", "Timeline", timeline.clone()),
             ("effects", "Effets", effects.clone()),
             ("assistant", "Ingénieur IA", assistant::AssistantPanel::new(s, &window)),
@@ -260,8 +268,15 @@ impl Ui {
         appearance::apply(&s.borrow().settings.appearance);
         window.set_child(Some(&toasts));
 
-        let layout = DockNode::parse(&s.borrow().settings.layout).or_else(|| preset("default")).unwrap();
+        let layout = {
+            let st=s.borrow();
+            let saved=st.settings.layout.trim();
+            if saved.is_empty() || saved=="create" || (!st.settings.chat_layout_migrated && saved==PRESETS[6].2) {
+                preset("create").unwrap()
+            }else{DockNode::parse(saved).filter(|_|saved!="create").or_else(|| preset("create")).unwrap()}
+        };
         dock.set_layout(layout);
+        {let mut st=s.borrow_mut();st.settings.chat_layout_migrated=true;if let Some(l)=dock.layout(){st.settings.layout=l.to_text();}}
         {
             let s = s.clone();
             dock.connect_changed(move |d| {
@@ -276,6 +291,7 @@ impl Ui {
             window: window.clone(),
             dock,
             toasts,
+            panel_names: panels.iter().map(|p|p.0.to_string()).collect(),
             panels: panels.into_iter().map(|p| p.2).collect(),
             header: ui_header,
             timeline,
@@ -296,7 +312,13 @@ impl Ui {
                 }
             });
             window.connect_files_dropped(move |_, files| {
-                s.borrow_mut().import_files(&files, None, 0.0);
+                let mut st=s.borrow_mut();
+                if st.create.page==crate::create::Page::Example && files.len()==1{
+                    st.create.ref_id=None;st.create.ref_view=None;st.add_reference(&files[0]);
+                }else if st.create.page==crate::create::Page::Sing && st.doc.project.tracks.is_empty() && files.len()==1{
+                    st.create.drop_files=files.to_vec();
+                    st.ui_revision+=1;
+                }else{st.import_files(&files, None, 0.0);}
             });
         }
         ui.refresh_all(&s.borrow());
@@ -312,8 +334,24 @@ impl Ui {
             // the layout is saved with the settings when closing
             let s = s.clone();
             window.connect_close_request(move |_| {
-                let st = s.borrow();
-                st.settings.save();
+                let mut st = s.borrow_mut();
+                if st.recording.is_some(){st.stop_recording();}
+                if st.create.unsaved_take.is_some() {
+                    st.toasts.push("Ta prise attend d’être enregistrée. Réessaie depuis Créer avant de fermer.".into());
+                    return awra::glib::Propagation::Stop;
+                }
+                st.save_draft();
+                if st.doc.dirty && st.session.is_none() && st.doc.is_temporary() && !st.doc.project.tracks.is_empty() {
+                    st.toasts.push("Le brouillon n’a pas pu être sauvegardé. Utilise Enregistrer sous avant de fermer.".into());
+                    return awra::glib::Propagation::Stop;
+                }
+                if st.doc.dirty && st.session.is_none() && !st.doc.is_temporary() {
+                    if let Err(e) = st.save(None) {
+                        st.toasts.push(format!("Sauvegarde impossible · {e}"));
+                        return awra::glib::Propagation::Stop;
+                    }
+                }
+                st.save_threads();st.settings.save();
                 awra::glib::Propagation::Proceed
             });
         }
@@ -327,10 +365,12 @@ impl Ui {
             w.add_shortcut(accel, move |_| f(&s));
         };
         add("space", Box::new(|s| s.borrow_mut().play_pause()));
+        add("<Shift>space", Box::new(|s| s.borrow_mut().pause_here()));
         add("r", Box::new(|s| s.borrow_mut().toggle_record()));
-        add("<Ctrl>z", Box::new(|s| s.borrow_mut().undo()));
-        add("<Ctrl><Shift>z", Box::new(|s| s.borrow_mut().redo()));
-        add("<Ctrl>y", Box::new(|s| s.borrow_mut().redo()));
+        for (accel, redo) in [("<Ctrl>z", false), ("<Ctrl><Shift>z", true), ("<Ctrl>y", true)] {
+            let dock = self.dock.clone();
+            add(accel, Box::new(move |s| header::history_step(&mut s.borrow_mut(), &dock, redo)));
+        }
         add("Home", Box::new(|s| s.borrow_mut().seek(0.0)));
         // editing (a text field gets these keys first: they edit its text)
         add("Delete", Box::new(|s| timeline::delete_selected_clip(&mut s.borrow_mut())));
@@ -373,6 +413,9 @@ impl Ui {
         }));
         add("Escape", Box::new(|s| {
             let mut st = s.borrow_mut();
+            if st.create.dictating{st.engine.stop_recording();st.create.dictating=false;st.note("Dictée annulée.");}
+            st.discard_preview();
+            if st.create.count.is_some(){st.sing_now();}
             if st.selected_clip.take().is_some() {
                 st.ui_revision += 1;
             }
@@ -412,7 +455,7 @@ impl Ui {
 
     /// One frame: background work, then the views.
     pub fn frame(&self, s: &S) {
-        let (layout, toasts, actions) = {
+        let (layout, toasts, actions, controls) = {
             let Ok(mut st) = s.try_borrow_mut() else { return };
             st.tick();
             self.timeline.animate(&mut st);
@@ -422,7 +465,7 @@ impl Ui {
             if n % 30 == 1 {
                 st.ui_info = self.info();
             }
-            (std::mem::take(&mut st.layout_requests), std::mem::take(&mut st.toasts), std::mem::take(&mut st.ui_actions))
+            (std::mem::take(&mut st.layout_requests), std::mem::take(&mut st.toasts), std::mem::take(&mut st.ui_actions),std::mem::take(&mut st.control_requests))
         };
         for a in actions {
             match a {
@@ -448,6 +491,9 @@ impl Ui {
         for cmd in layout {
             self.apply_layout(s, cmd);
         }
+        if self.dock.layout().is_some_and(|l|l.to_text()=="create") && !s.borrow().doc.project.tracks.is_empty(){
+            self.dock.set_layout(preset("create").unwrap());
+        }
         for t in toasts {
             self.toasts.show_message(&t, 3500);
         }
@@ -461,6 +507,11 @@ impl Ui {
                 p.tick(&st);
             }
         });
+        drop(st);
+        // The widget handlers borrow Studio themselves. Only dispatch after refresh.
+        for (request, reply) in controls {
+            let _ = reply.send(self.controls(s,&request).map_err(|e|e.to_string()));
+        }
     }
 
     /// The interface as the agent sees it.

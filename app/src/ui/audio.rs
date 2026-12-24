@@ -10,7 +10,7 @@ use awra::prelude::*;
 use awra::{Orientation, Typography};
 
 use super::{label, S};
-use crate::settings::BUFFER_SIZES;
+use crate::settings::{BUFFER_SIZES, EXCLUSIVE_MODES};
 
 pub const MONITOR_MODES: [&str; 3] = [
     "Direct — le plus rapide, sans effets",
@@ -35,6 +35,36 @@ fn row(grid: &awra::Grid, r: i32, title: &str, w: &impl IsWidget, label_w: i32) 
     grid.attach(&l, 0, r, 1, 1);
     w.as_ref().set_hexpand(true);
     grid.attach(w, 1, r, 1, 1);
+}
+
+/// A common fader for the microphone popover and the guided studio.
+pub(super) fn gain_slider(s:&S, db:f64, min:f64, change:impl Fn(&mut crate::studio::Studio,f64)+'static) -> awra::Box {
+    let line=awra::Box::new(Orientation::Horizontal,8);
+    let knob=awra::Slider::with_range(Orientation::Horizontal,min,24.,0.5);
+    knob.set_draw_value(false);
+    knob.set_hexpand(true);
+    knob.set_origin(0.);
+    knob.set_value(db);
+    let value=label(&format!("{db:+.1} dB"),Typography::Label);
+    value.set_tabular_digits(true);
+    value.set_width_chars(9);
+    line.append(&knob);
+    line.append(&value);
+    let reset=super::button("",Some("edit-undo-symbolic"),awra::ButtonAppearance::Ghost);
+    reset.set_tooltip_text(Some("Revenir au volume d’origine"));
+    line.append(&reset);
+    let state=s.clone();
+    knob.connect_value_changed(move |knob|{
+        let v=knob.value();
+        if !super::updating(){
+            if let Ok(mut st)=state.try_borrow_mut(){
+                change(&mut st,v);
+                value.set_text(&format!("{v:+.1} dB"));
+            }
+        }
+    });
+    reset.connect_clicked(move |_|knob.set_value(0.));
+    line
 }
 
 /// The audio controls; every change applies at once (and is saved).
@@ -89,15 +119,29 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
     let hear = awra::Switch::new();
     hear.set_active(set.monitor_armed);
     hear.set_halign(awra::Align::Start);
-    hear.set_tooltip_text(Some("Pendant une prise, tu t'entends toujours. Activé : aussi dès que la piste est armée (avec un casque)"));
+    hear.set_tooltip_text(Some("Avec un casque, écoute aussi le micro hors prise sur la piste armée ou sélectionnée."));
     row(&g2, 0, "M'entendre hors prise", &hear, label_w);
     let mode = awra::Dropdown::from_strings(&MONITOR_MODES);
     mode.set_selected(set.monitor_mode.min(2) as u32);
     row(&g2, 1, "Retour", &mode, label_w);
+    let gain=gain_slider(s,set.monitor_gain_db,-48.,|st,v|{
+        st.set_monitor_gain(v);
+        st.ui_revision+=1;
+    });
+    row(&g2, 2, "Dans mon casque", &gain, label_w);
     let sizes: Vec<&str> = BUFFER_SIZES.iter().map(|b| b.1).collect();
     let buf = awra::Dropdown::from_strings(&sizes);
     buf.set_selected(BUFFER_SIZES.iter().position(|b| b.0 == set.buffer_frames).unwrap_or(1) as u32);
-    row(&g2, 2, "Tampon", &buf, label_w);
+    row(&g2, 3, "Tampon", &buf, label_w);
+    // Windows: WASAPI exclusive, only while the microphone is in use
+    let excl = awra::Dropdown::from_strings(&EXCLUSIVE_MODES);
+    excl.set_selected(set.exclusive.min(2) as u32);
+    excl.set_tooltip_text(Some(
+        "Réserve le micro (et le casque) à Awra Studio dès qu'une piste est armée : le retour passe de ≈ 20 ms à ≈ 6 ms. Pendant ce temps les autres applications n'y ont plus accès ; ils leur sont rendus 3 s après.",
+    ));
+    if cfg!(windows) {
+        row(&g2, 4, "Mode exclusif", &excl, label_w);
+    }
     col.append(&g2);
     let latency = label("", Typography::Muted);
     latency.set_wrap(true);
@@ -111,10 +155,16 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
         let (s, latency, status) = (s.clone(), latency.clone(), status.clone());
         Rc::new(move || {
             let st = s.borrow();
-            let lat = match st.engine.monitor_latency_ms(st.settings.monitor_mode) {
+            let mut lat = match st.engine.monitor_latency_ms(st.settings.monitor_mode) {
                 Some(ms) => format!("Retour ≈ {ms:.0} ms entre le micro et ton casque (sous 10 ms on ne l'entend pas)."),
                 None => "Aucun micro ouvert : rien à entendre.".into(),
             };
+            lat.push_str(match (st.settings.exclusive, st.engine.exclusive_in, st.engine.exclusive_out) {
+                (0, ..) => "",
+                (_, true, true) => " Mode exclusif actif : micro et casque réservés à Awra Studio.",
+                (_, true, false) => " Mode exclusif actif : micro réservé à Awra Studio.",
+                _ => " Le mode exclusif s'activera dès qu'une piste sera armée.",
+            });
             latency.set_text(&lat);
             status.set_text(&match &st.engine.last_error {
                 Some(e) => format!("Attention : {e}"),
@@ -198,6 +248,7 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
             {
                 let mut st = s.borrow_mut();
                 st.settings.monitor_mode = d.selected().min(2) as u8;
+                st.ui_revision+=1;
                 st.engine.send(studio_engine::Cmd::MonitorMode(st.settings.monitor_mode));
                 st.settings.save();
             }
@@ -205,10 +256,28 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
         });
     }
     {
+        let (s, r, show) = (s.clone(), reopen.clone(), show.clone());
+        excl.connect_selected_notify(move |d| {
+            let switch = {
+                let mut st = s.borrow_mut();
+                st.settings.exclusive = d.selected().min(2) as u8;
+                st.settings.save();
+                // the devices follow at once when the microphone is in use
+                st.recording.is_none() && st.engine.exclusive_asked != st.settings.device_choice(st.mic_in_use()).exclusive
+            };
+            if switch {
+                r();
+            } else {
+                show();
+            }
+        });
+    }
+    {
         let s = s.clone();
         hear.connect_active_notify(move |w| {
             let mut st = s.borrow_mut();
             st.settings.monitor_armed = w.is_active();
+            st.ui_revision+=1;
             st.settings.save();
         });
     }

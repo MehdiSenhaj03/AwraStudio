@@ -230,7 +230,8 @@ static SAT: [ParamSpec; 3] = [
     p("tone", "Tonalité", -1.0, 1.0, 0.0, Unit::None),
     p("mix", "Quantité", 0.0, 1.0, 0.5, Unit::Percent),
 ];
-static AUTOTUNE: [ParamSpec; 7] = [
+static AUTOTUNE: [ParamSpec; 8] = [
+    adv(p("harmony", "Harmonie (degrés)", -4.0, 4.0, 0.0, Unit::Ratio)),
     choice("key", "Tonalité", &KEYS, 0.0),
     choice("scale", "Gamme", &SCALES, 1.0),
     p("speed", "Vitesse de correction", 0.0, 1.0, 0.8, Unit::Percent),

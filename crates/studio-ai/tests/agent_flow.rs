@@ -15,6 +15,8 @@ struct TestHost {
     doc: Document,
     assets: AssetStore,
     layouts: Vec<LayoutCommand>,
+    /// What app_action was asked (answered "ok").
+    actions: Vec<serde_json::Value>,
 }
 
 impl StudioHost for TestHost {
@@ -48,6 +50,10 @@ impl StudioHost for TestHost {
     }
     fn plugins(&self) -> Vec<PluginDesc> {
         Vec::new()
+    }
+    fn app_action(&mut self, action: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.actions.push(action.clone());
+        Ok(serde_json::json!({"ok": true}))
     }
     fn undo_ai(&mut self) -> Result<String, String> {
         self.doc.undo_last_by(&Actor::Ai).map(|t| t.label).ok_or("rien".into())
@@ -96,7 +102,7 @@ fn host() -> TestHost {
     p.tracks.push(mk("Instru", TrackKind::Instrumental, "beat"));
     p.tracks.push(mk("Voix", TrackKind::Vocal, "voice"));
     p.tracks.push(mk("Adlibs", TrackKind::Adlib, "voice"));
-    TestHost { doc: Document::new(p), assets, layouts: Vec::new() }
+    TestHost { doc: Document::new(p), assets, layouts: Vec::new(), actions: Vec::new() }
 }
 
 #[test]
@@ -192,4 +198,19 @@ fn raw_ops_reach_every_detail() {
     let bad = studio_ai::tools::execute("apply_ops", &serde_json::json!({"ops": [{"op": "set_track", "id": "Voix", "field": {"field": "volume_db", "value": -3.0}}, {"op": "explode"}]}), &mut h);
     assert!(bad.error && bad.output.contains("opération 2"), "{}", bad.output);
     assert_eq!(h.doc.project.tracks[1].volume_db, 0.0);
+}
+
+#[test]
+fn exclusive_mode_by_voice() {
+    let mut h = host();
+    for (q, level) in [
+        ("Mets le micro en mode exclusif", "mic"),
+        ("mode exclusif pour le micro et le casque", "both"),
+        ("Désactive le mode exclusif", "off"),
+    ] {
+        let (reply, _) = studio_ai::local::run(&mut h, q, None);
+        let a = h.actions.last().unwrap_or_else(|| panic!("{q}: {reply}"));
+        assert_eq!(a["action"], "set_audio", "{q}");
+        assert_eq!(a["exclusive"], level, "{q}: {reply}");
+    }
 }

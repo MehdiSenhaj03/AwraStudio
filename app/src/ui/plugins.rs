@@ -87,7 +87,7 @@ impl Panel for PluginsPanel {
                     return;
                 };
                 let kind = EffectKind::Plugin { format: desc.format, path: desc.path.clone(), plugin_id: desc.id.clone(), name: desc.name.clone() };
-                let slot = EffectSlot { id: new_id(), kind, enabled: true, params: Default::default(), plugin_state: None, added_by: Actor::User };
+                let slot = EffectSlot { pitch_lanes: vec![], pitch_curve: vec![], id: new_id(), kind, enabled: true, params: Default::default(), plugin_state: None, added_by: Actor::User };
                 let index = chain(&st.doc.project, t).map(|c| c.len()).unwrap_or(0);
                 st.commit_ops(&format!("Plugin {}", desc.name), vec![Op::AddEffect { target: t, slot, index }]);
             });

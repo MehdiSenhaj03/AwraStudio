@@ -12,10 +12,15 @@ pub struct Settings {
     /// The name shown to collaborators.
     pub user_name: String,
     pub ai: ProviderConfig,
+    pub chatgpt: crate::profiles::Profiles,
     /// The workspace layout (Dock text form).
     pub layout: String,
+    pub chat_layout_migrated:bool,
     /// Recording latency compensation (ms).
     pub latency_ms: f64,
+    pub latency_profiles: std::collections::BTreeMap<String,f64>,
+    pub favorite_sound:Option<(String,f64)>,
+    pub favorite_levels: Vec<(String, f64)>,
     pub metronome: bool,
     /// Plugins found by the last scan.
     pub plugins: Vec<PluginDesc>,
@@ -35,10 +40,23 @@ pub struct Settings {
     /// How the voice is heard while singing: 0 straight (fastest), 1
     /// through low-latency effects, 2 through every effect at full quality.
     pub monitor_mode: u8,
+    pub monitor_gain_db: f64,
     /// Hear the microphone as soon as a track is armed (not only while
     /// recording). Off by default: speakers could whistle.
     pub monitor_armed: bool,
+    /// Windows: the sound devices for Awra Studio alone while the microphone
+    /// is in use (a track armed or heard, a take), for the shortest return:
+    /// 0 never, 1 the microphone, 2 the microphone and the output. Released
+    /// a few seconds after, so that other applications get them back.
+    pub exclusive: u8,
 }
+
+/// The exclusive levels offered (Settings::exclusive).
+pub const EXCLUSIVE_MODES: [&str; 3] = [
+    "Non — partagé avec les autres applications",
+    "Micro — réservé pendant que tu chantes",
+    "Micro et casque — le plus rapide, coupe le son des autres applications",
+];
 
 /// Buffer sizes offered (frames per callback), with what they mean.
 pub const BUFFER_SIZES: [(u32, &str); 5] = [
@@ -59,8 +77,13 @@ impl Default for Settings {
         Settings {
             user_name: name,
             ai: ProviderConfig { proactive: true, ..Default::default() },
+            chatgpt: Default::default(),
             layout: String::new(),
+            chat_layout_migrated:false,
             latency_ms: 20.0,
+            latency_profiles:Default::default(),
+            favorite_sound:None,
+            favorite_levels: Vec::new(),
             metronome: false,
             plugins: Vec::new(),
             recent: Vec::new(),
@@ -73,7 +96,9 @@ impl Default for Settings {
             no_input: false,
             buffer_frames: 128,
             monitor_mode: 1,
+            monitor_gain_db: 0.,
             monitor_armed: false,
+            exclusive: 0,
         }
     }
 }
@@ -99,12 +124,15 @@ impl Settings {
         }
     }
 
-    pub fn device_choice(&self) -> studio_engine::DeviceChoice {
+    /// The devices to open; `exclusive`: whether the exclusive level
+    /// applies now (only while the microphone is in use).
+    pub fn device_choice(&self, exclusive: bool) -> studio_engine::DeviceChoice {
         studio_engine::DeviceChoice {
             input: self.audio_input.clone(),
             output: self.audio_output.clone(),
             no_input: self.no_input,
             buffer_frames: self.buffer_frames,
+            exclusive: if exclusive && !self.no_input { self.exclusive.min(2) } else { 0 },
         }
     }
 

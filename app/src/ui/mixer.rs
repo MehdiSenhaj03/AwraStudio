@@ -41,7 +41,7 @@ impl MixerPanel {
         let auto = super::button("Équilibrer", Some("awra-studio-ai-symbolic"), ButtonAppearance::Secondary);
         auto.set_tooltip_text(Some("L'IA règle les volumes et le panoramique"));
         let c = s.clone();
-        auto.connect_clicked(move |_| c.borrow_mut().ask_ai_local("Mixe et équilibre les voix"));
+        auto.connect_clicked(move |_| c.borrow_mut().ask_ai("Mixe et équilibre les voix"));
         top.append(&auto);
         root.append(&top);
         let strips_box = awra::Box::new(Orientation::Horizontal, 10);
@@ -91,7 +91,7 @@ impl MixerPanel {
         row.append(&meter);
         col.append(&row);
         let db = track.map(|t| t.volume_db).unwrap_or(0.0);
-        fader.set_value(db_to_slider(db));
+        fader.set_value(db_to_slider(db, track.is_none()));
         let value = label(&format!("{db:+.1} dB"), Typography::Label);
         value.set_xalign(0.5);
         value.set_tabular_digits(true);
@@ -136,7 +136,7 @@ impl MixerPanel {
             if updating() {
                 return;
             }
-            let db = slider_to_db(f.value());
+            let db = slider_to_db(f.value(), id.is_none());
             v2.set_text(&format!("{db:+.1} dB"));
             let op = match id {
                 Some(id) => Op::SetTrack { id, field: TrackField::VolumeDb(db) },
@@ -186,8 +186,8 @@ impl Panel for MixerPanel {
                 },
                 None => (s.doc.project.master.volume_db, 0.0, false, false),
             };
-            if (slider_to_db(st.fader.value()) - db).abs() > 0.05 {
-                st.fader.set_value(db_to_slider(db));
+            if (slider_to_db(st.fader.value(), st.id.is_none()) - db).abs() > 0.05 {
+                st.fader.set_value(db_to_slider(db, st.id.is_none()));
             }
             st.value.set_text(&format!("{db:+.1} dB"));
             if let Some(p) = &st.pan {

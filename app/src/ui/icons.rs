@@ -14,6 +14,10 @@ const LYRICS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" heig
 
 pub fn register() {
     for (name, svg) in [
+        ("awra-studio-star-symbolic",r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M8 1l2.2 4.5 5 .8-3.6 3.5.85 5L8 12.4l-4.45 2.4.85-5L.8 6.3l5-.8z" fill="#000"/></svg>"##),
+        ("awra-studio-cut-symbolic",r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="#000" fill-rule="evenodd" d="M6.6 5.2L15.5 13.7 13 13.5 5.5 6.6A3 3 0 1 1 6.6 5.2M2.5 4a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M6.6 10.8L13 2.5 15.5 2.3 5.5 9.4A3 3 0 1 0 6.6 10.8M2.5 12a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0"/></svg>"##),
+        ("awra-studio-stop-symbolic",r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect x="2.5" y="2.5" width="11" height="11" rx="2" fill="#000"/></svg>"##),
+        ("awra-studio-phones-symbolic",r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="#000" d="M1 8a7 7 0 0 1 14 0v5q0 2-2 2h-2V8h2.3a5.3 5.3 0 0 0-10.6 0H5v7H3q-2 0-2-2z"/></svg>"##),
         ("awra-studio-record-symbolic", RECORD),
         ("awra-studio-mic-symbolic", MIC),
         ("awra-studio-ai-symbolic", SPARKLE),

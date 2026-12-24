@@ -16,6 +16,7 @@ pub struct HeaderUi {
     info: awra::Label,
     metronome: awra::ToggleButton,
     mic: awra::Button,
+    dock: Dock,
     undo: awra::Button,
     redo: awra::Button,
     session: awra::Button,
@@ -67,6 +68,16 @@ fn popover_menu(anchor: &awra::Button, items: Vec<Entry>) {
     pop.popup_pointing(anchor);
 }
 
+pub(super) fn history_step(st: &mut Studio, dock: &Dock, redo: bool) {
+    if dock.is_shown("create") && st.pitch_history_active() {
+        st.run_create(|s| s.step_pitch(redo));
+    } else if redo {
+        st.redo();
+    } else {
+        st.undo();
+    }
+}
+
 impl HeaderUi {
     pub fn new(s: &S, window: &awra::Window, dock: &Dock) -> Rc<HeaderUi> {
         let header = awra::Header::new();
@@ -75,12 +86,27 @@ impl HeaderUi {
         let file = button("", Some("open-menu-symbolic"), ButtonAppearance::Ghost);
         file.set_tooltip_text(Some("Projet"));
         header.pack_start(&file);
+        for (title,preset_name) in [("Créer","create"),("Pistes","default"),("Exporter","create")] {
+            let b=button(title,None,ButtonAppearance::Ghost);
+            let d=dock.clone();
+            let state=s.clone();
+            b.connect_clicked(move |_|{
+                if title=="Exporter"{
+                    state.borrow_mut().change_page(crate::create::Page::Finish);
+                    d.set_layout(preset("create").unwrap());
+                }else if title=="Créer" && state.borrow().doc.project.tracks.is_empty(){
+                    d.set_layout(preset("create").unwrap());
+                    state.borrow_mut().change_page(crate::create::Page::Sing);
+                }else{d.set_layout(preset(preset_name).unwrap());}
+            });
+            header.pack_start(&b);
+        }
 
         let transport = awra::Box::new(Orientation::Horizontal, 6);
         let to_start = button("", Some("media-skip-backward-symbolic"), ButtonAppearance::Ghost);
         to_start.set_tooltip_text(Some("Revenir au début (Début)"));
         let play = button("", Some("media-playback-start-symbolic"), ButtonAppearance::Primary);
-        play.set_tooltip_text(Some("Lecture / pause (Espace)"));
+        play.set_tooltip_text(Some("Espace · Lecture / retour au point de départ   ·   Maj + Espace · Pause sur place"));
         let record = button("", Some("awra-studio-record-symbolic"), ButtonAppearance::Secondary);
         record.set_tooltip_text(Some("Enregistrer sur la piste sélectionnée (R)"));
         let time = label("00:00.0", Typography::Title3);
@@ -120,6 +146,7 @@ impl HeaderUi {
             info,
             metronome: metronome.clone(),
             mic: mic.clone(),
+            dock: dock.clone(),
             undo: undo.clone(),
             redo: redo.clone(),
             session: session.clone(),
@@ -145,9 +172,11 @@ impl HeaderUi {
         let (c, w) = (s.clone(), window.clone());
         mic.connect_clicked(move |b| super::audio::popover(&c, b, &w));
         let c = s.clone();
-        undo.connect_clicked(move |_| c.borrow_mut().undo());
+        let d = dock.clone();
+        undo.connect_clicked(move |_| history_step(&mut c.borrow_mut(), &d, false));
         let c = s.clone();
-        redo.connect_clicked(move |_| c.borrow_mut().redo());
+        let d = dock.clone();
+        redo.connect_clicked(move |_| history_step(&mut c.borrow_mut(), &d, true));
         let d = dock.clone();
         session.connect_clicked(move |_| {
             if d.is_shown("session") {
@@ -253,7 +282,7 @@ impl HeaderUi {
     }
 
     pub fn save(&self, s: &S, ask: bool) {
-        let temp = s.borrow().doc.is_temporary();
+        let temp = s.borrow().doc.is_temporary() || s.borrow().doc.dir.as_ref().is_some_and(|p|p.starts_with(crate::settings::config_dir().join("Brouillons")));
         if !ask && !temp {
             let r = s.borrow_mut().save(None);
             let msg = match r {
@@ -306,6 +335,8 @@ impl HeaderUi {
         self.header.set_title(Some(&p.name));
         let state = if s.session.is_some() {
             format!("Session · {} participant(s)", s.peers.len().max(1))
+        } else if s.doc.dir.as_ref().is_some_and(|p|p.starts_with(crate::settings::config_dir().join("Brouillons"))){
+            "Brouillon local".to_string()
         } else if s.doc.is_temporary() {
             "Non enregistré".to_string()
         } else if s.doc.dirty {
@@ -316,8 +347,6 @@ impl HeaderUi {
         self.header.set_subtitle(Some(&state));
         let key = p.key.map(|k| format!(" · {} {}", studio_core::NOTE_NAMES_FR[k as usize % 12], if p.minor { "mineur" } else { "majeur" })).unwrap_or_default();
         self.info.set_text(&format!("{:.0} BPM{key}", p.bpm));
-        self.undo.set_sensitive(s.doc.history.can_undo());
-        self.redo.set_sensitive(s.doc.history.can_redo());
         self.metronome.set_active(s.settings.metronome);
         self.mic.set_tooltip_text(Some(&super::audio::summary(s)));
         if s.session.is_some() {
@@ -329,9 +358,13 @@ impl HeaderUi {
     }
 
     pub fn tick(&self, s: &Studio) {
+        let local = self.dock.is_shown("create") && s.pitch_history_active();
+        let ed = s.create.pitch.as_ref().filter(|_| local);
+        self.undo.set_sensitive(ed.map_or_else(|| s.doc.history.can_undo(), |e| e.can_step(false)));
+        self.redo.set_sensitive(ed.map_or_else(|| s.doc.history.can_redo(), |e| e.can_step(true)));
         self.time.set_text(&fmt_time(s.engine.position()));
         let playing = s.engine.is_playing();
-        self.play.set_icon_name(if playing { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
+        self.play.set_icon_name(if playing { "awra-studio-stop-symbolic" } else { "media-playback-start-symbolic" });
         self.record.set_appearance(if s.recording.is_some() { ButtonAppearance::Destructive } else { ButtonAppearance::Secondary });
         // a slow breath while recording
         let o = if s.recording.is_some() { 0.78 + 0.22 * (awra::now_ms() / 1000.0 * std::f64::consts::PI * 1.4).cos() } else { 1.0 };

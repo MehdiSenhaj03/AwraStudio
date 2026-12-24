@@ -208,7 +208,7 @@ impl EffectsPanel {
                 return;
             }
             let mut st = c.borrow_mut();
-            let db = slider_to_db(sl.value());
+            let db = slider_to_db(sl.value(), matches!(target_of(&st), Some(Target::Master)));
             match target_of(&st) {
                 Some(Target::Track(id)) => st.commit_ops("Volume", vec![Op::SetTrack { id, field: TrackField::VolumeDb(db) }]),
                 Some(Target::Master) => st.commit_ops("Volume master", vec![Op::SetProject { field: studio_core::ops::ProjectField::MasterVolumeDb(db) }]),
@@ -269,7 +269,7 @@ impl EffectsPanel {
             let b = button(lbl, Some("awra-studio-ai-symbolic"), ButtonAppearance::Secondary);
             b.set_tooltip_text(Some("Chaîne préparée par l'ingénieur IA (annulable)"));
             let c = self.s.clone();
-            b.connect_clicked(move |_| c.borrow_mut().ask_ai_local(&req));
+            b.connect_clicked(move |_| c.borrow_mut().ask_ai(&req));
             self.quick.append(&b);
         }
 
@@ -551,8 +551,8 @@ impl EffectsPanel {
             Target::Master => (s.doc.project.master.volume_db, 0.0),
             Target::Track(id) => s.doc.project.track(id).map(|t| (t.volume_db, t.pan)).unwrap_or_default(),
         };
-        if (slider_to_db(self.volume.value()) - db).abs() > 0.05 {
-            self.volume.set_value(db_to_slider(db));
+        if (slider_to_db(self.volume.value(), t == Target::Master) - db).abs() > 0.05 {
+            self.volume.set_value(db_to_slider(db, t == Target::Master));
         }
         self.volume_label.set_text(&format!("{db:+.1} dB"));
         if (self.pan.value() - pan).abs() > 0.01 {
@@ -561,21 +561,23 @@ impl EffectsPanel {
     }
 }
 
-/// Fader law: 0..1 → -60..+6 dB (more resolution near 0 dB).
-pub fn slider_to_db(v: f64) -> f64 {
+/// Fader law: 0..1 → -60..+24 (master +6) dB (more resolution near 0 dB).
+pub fn slider_to_db(v: f64, master: bool) -> f64 {
+    let range = if master { 66.0 } else { 84.0 };
     let v = v.clamp(0.0, 1.0);
     if v <= 0.0 {
         -96.0
     } else {
-        ((v.powf(0.5) * 66.0 - 60.0) * 10.0).round() / 10.0
+        ((v.powf(0.5) * range - 60.0) * 10.0).round() / 10.0
     }
 }
 
-pub fn db_to_slider(db: f64) -> f64 {
+pub fn db_to_slider(db: f64, master: bool) -> f64 {
+    let range = if master { 66.0 } else { 84.0 };
     if db <= -60.0 {
         0.0
     } else {
-        ((db + 60.0) / 66.0).clamp(0.0, 1.0).powi(2)
+        ((db + 60.0) / range).clamp(0.0, 1.0).powi(2)
     }
 }
 

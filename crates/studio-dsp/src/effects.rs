@@ -11,6 +11,8 @@ use crate::filters::*;
 pub trait Processor: Send {
     fn set_param(&mut self, id: &str, value: f64);
     fn process(&mut self, l: &mut [f32], r: &mut [f32]);
+    fn set_retune_ms(&mut self, _ms: Option<f64>) {}
+    fn set_pitch_target(&mut self, _target: Option<(f64, f64)>) {}
     fn reset(&mut self) {}
     /// Gain reduction (dB, >= 0) for meters, when it applies.
     fn reduction_db(&self) -> f32 {

@@ -6,7 +6,8 @@ use studio_core::model::*;
 use studio_core::ops::Transaction;
 
 /// Panels of the workspace (the customizable interface).
-pub const PANELS: [(&str, &str); 10] = [
+pub const PANELS: [(&str, &str); 11] = [
+    ("create", "Création et prises"),
     ("timeline", "Timeline multipiste"),
     ("lyrics", "Paroles"),
     ("assistant", "Ingénieur IA"),
@@ -51,6 +52,9 @@ pub struct PluginDesc {
 pub trait StudioHost {
     /// A snapshot of the project.
     fn project(&self) -> Project;
+    /// Pin a read-only view for one diagnostic, including uncommitted previews.
+    fn begin_analysis(&mut self) -> Result<(), String> { Ok(()) }
+    fn end_analysis(&mut self) {}
     /// Analyzes a track, raw (without its effects) or processed.
     fn analyze_track(&mut self, track: Id, processed: bool) -> Result<Analysis, String>;
     /// Analyzes the whole mix as it plays now.

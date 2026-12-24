@@ -34,8 +34,10 @@ pub fn binary_of(path: &Path) -> Option<PathBuf> {
 }
 
 pub struct Vst3Module {
-    lib: libloading::Library,
+    // Rust drops fields in declaration order. Release all COM pointers before
+    // ExitDll and FreeLibrary, since their vtables live in this module.
     factory: ComPtr<IPluginFactory>,
+    _library: ModuleLibrary,
     pub path: PathBuf,
 }
 
@@ -75,7 +77,7 @@ impl Vst3Module {
             let get: libloading::Symbol<unsafe extern "system" fn() -> *mut IPluginFactory> = lib.get(b"GetPluginFactory\0")?;
             let f = get();
             let factory = ComPtr::from_raw(f).ok_or_else(|| anyhow!("pas de fabrique VST3"))?;
-            Ok(Arc::new(Vst3Module { lib, factory, path: path.to_path_buf() }))
+            Ok(Arc::new(Vst3Module { _library: ModuleLibrary { lib }, factory, path: path.to_path_buf() }))
         }
     }
 
@@ -100,7 +102,10 @@ impl Vst3Module {
                     format: PluginFormat::Vst3,
                     path: self.path.to_string_lossy().into_owned(),
                     id,
-                    category: "effect".into(),
+                    category: if self.factory.cast::<IPluginFactory2>().is_some_and(|factory| {
+                        let mut details: PClassInfo2 = std::mem::zeroed();
+                        factory.getClassInfo2(i, &mut details) == kResultOk && cstr(&details.subCategories).contains("Instrument")
+                    }) { "instrument" } else { "effect" }.into(),
                 });
             }
         }
@@ -108,7 +113,8 @@ impl Vst3Module {
     }
 }
 
-impl Drop for Vst3Module {
+struct ModuleLibrary { lib: libloading::Library }
+impl Drop for ModuleLibrary {
     fn drop(&mut self) {
         unsafe {
             #[cfg(not(windows))]
@@ -261,6 +267,9 @@ impl IParameterChangesTrait for Changes {
 // ---------------------------------------------------------------------------
 
 pub struct Vst3Shared {
+    separate_controller: bool,
+    pub has_input: bool,
+    pub has_midi: bool,
     component: ComPtr<IComponent>,
     processor: ComPtr<IAudioProcessor>,
     controller: Option<ComPtr<IEditController>>,
@@ -302,7 +311,8 @@ impl Vst3Shared {
             let processor = component.cast::<IAudioProcessor>().ok_or_else(|| anyhow!("pas de processeur audio"))?;
             // the controller: the component itself, or a separate class
             let mut controller = component.cast::<IEditController>();
-            if controller.is_none() {
+            let separate_controller = controller.is_none();
+            if separate_controller {
                 let mut ccid: TUID = [0; 16];
                 if component.getControllerClassId(&mut ccid) == kResultOk {
                     let mut cobj: *mut c_void = std::ptr::null_mut();
@@ -332,6 +342,10 @@ impl Vst3Shared {
             if n_in > 0 {
                 component.activateBus(MediaTypes_::kAudio as i32, BusDirections_::kInput as i32, 0, 1);
             }
+            let has_midi = component.getBusCount(MediaTypes_::kEvent as i32, BusDirections_::kInput as i32) > 0;
+            if has_midi {
+                component.activateBus(MediaTypes_::kEvent as i32, BusDirections_::kInput as i32, 0, 1);
+            }
             component.activateBus(MediaTypes_::kAudio as i32, BusDirections_::kOutput as i32, 0, 1);
             let mut setup = ProcessSetup {
                 processMode: ProcessModes_::kRealtime as i32,
@@ -344,6 +358,9 @@ impl Vst3Shared {
             }
             component.setActive(1);
             let mut shared = Vst3Shared {
+                separate_controller,
+                has_input: n_in > 0,
+                has_midi,
                 component,
                 processor,
                 controller,
@@ -447,7 +464,7 @@ impl Drop for Vst3Shared {
                 self.processor.setProcessing(0);
             }
             self.component.setActive(0);
-            if let Some(c) = &self.controller {
+            if let Some(c) = self.controller.as_ref().filter(|_| self.separate_controller) {
                 if let (Some(a), Some(b)) = (self.component.cast::<IConnectionPoint>(), c.cast::<IConnectionPoint>()) {
                     a.disconnect(b.as_ptr());
                     b.disconnect(a.as_ptr());
@@ -459,7 +476,24 @@ impl Drop for Vst3Shared {
     }
 }
 
+struct Midi(std::cell::RefCell<Vec<Event>>);
+impl Class for Midi {
+    type Interfaces = (IEventList,);
+}
+impl IEventListTrait for Midi {
+    unsafe fn getEventCount(&self) -> int32 { self.0.borrow().len() as i32 }
+    unsafe fn getEvent(&self, i: int32, dst: *mut Event) -> tresult {
+        if let Some(e) = self.0.borrow().get(i as usize) {
+            if !dst.is_null() { *dst = *e; return kResultOk; }
+        }
+        kResultFalse
+    }
+    unsafe fn addEvent(&self, _: *mut Event) -> tresult { kResultFalse }
+}
+
 pub struct Vst3Processor {
+    midi: ComWrapper<Midi>,
+    events: ComPtr<IEventList>,
     pub shared: Arc<Vst3Shared>,
     changes: ComWrapper<Changes>,
     changes_ptr: ComPtr<IParameterChanges>,
@@ -470,13 +504,29 @@ pub struct Vst3Processor {
 unsafe impl Send for Vst3Processor {}
 
 impl Vst3Processor {
+    /// Queue a note for the next block. Zero velocity releases the note.
+    pub fn note(&mut self, offset: usize, key: u8, velocity: f32, id: i32) {
+        let mut e: Event = unsafe { std::mem::zeroed() };
+        e.sampleOffset = offset as i32;
+        let pitch = key as i16;
+        if velocity > 0. {
+            e.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
+            e.__field0.noteOn = NoteOnEvent { channel: 0, pitch, velocity, tuning: 0., length: 0, noteId: id };
+        } else {
+            e.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
+            e.__field0.noteOff = NoteOffEvent { channel: 0, pitch, velocity, tuning: 0., noteId: id };
+        }
+        self.midi.0.borrow_mut().push(e);
+    }
     pub fn new(shared: Arc<Vst3Shared>, max_block: usize) -> Option<Vst3Processor> {
         let queues: Vec<ComWrapper<Queue>> =
             (0..MAX_CHANGES).map(|_| ComWrapper::new(Queue { id: Cell::new(0), value: Cell::new(0.0) })).collect();
         let ptrs = queues.iter().map(|q| q.as_com_ref::<IParamValueQueue>().map(|r| r.as_ptr())).collect::<Option<Vec<_>>>()?;
         let changes = ComWrapper::new(Changes { queues, ptrs, count: Cell::new(0) });
         let changes_ptr = changes.to_com_ptr::<IParameterChanges>()?;
-        Some(Vst3Processor { shared, changes, changes_ptr, out_l: vec![0.0; max_block], out_r: vec![0.0; max_block] })
+        let midi = ComWrapper::new(Midi(std::cell::RefCell::new(Vec::new())));
+        let events = midi.to_com_ptr::<IEventList>()?;
+        Some(Vst3Processor { midi, events, shared, changes, changes_ptr, out_l: vec![0.0; max_block], out_r: vec![0.0; max_block] })
     }
 }
 
@@ -523,17 +573,18 @@ impl Processor for Vst3Processor {
                 processMode: ProcessModes_::kRealtime as i32,
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as i32,
                 numSamples: n as i32,
-                numInputs: 1,
+                numInputs: i32::from(s.has_input),
                 numOutputs: 1,
                 inputs: &mut input,
                 outputs: &mut output,
                 inputParameterChanges: self.changes_ptr.as_ptr(),
                 outputParameterChanges: std::ptr::null_mut(),
-                inputEvents: std::ptr::null_mut(),
+                inputEvents: if s.has_midi { self.events.as_ptr() } else { std::ptr::null_mut() },
                 outputEvents: std::ptr::null_mut(),
                 processContext: std::ptr::null_mut(),
             };
             s.processor.process(&mut data);
+            self.midi.0.borrow_mut().clear();
             self.changes.count.set(0);
             l[..n].copy_from_slice(&self.out_l[..n]);
             r[..n].copy_from_slice(&self.out_r[..n]);

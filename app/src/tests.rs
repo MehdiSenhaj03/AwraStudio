@@ -10,7 +10,7 @@ use studio_core::ops::{Op, Target, TrackField};
 use crate::settings::Settings;
 use crate::studio::Studio;
 
-fn studio(name: &str) -> Studio {
+pub(crate) fn studio(name: &str) -> Studio {
     std::env::set_var("AWRA_STUDIO_NO_AUDIO", "1");
     // no sound card here: pretend two microphones and two outputs
     std::env::set_var("AWRA_STUDIO_FAKE_DEVICES", "Micro USB Shure MV7;Micro intégré|Casque;Haut-parleurs");
@@ -81,12 +81,21 @@ fn export_renders_the_song() {
     assert!(lufs > -40.0 && lufs < -5.0, "{lufs}");
     let b = studio_dsp::io::decode_file(&path).unwrap();
     assert!(b.duration() > 15.0);
+    let before=s.doc.project.clone();
+    s.play_export(path.clone()).unwrap();
+    pump_until(&mut [&mut s],|s|s[0].create.job.is_none());
+    let preview=s.create.preview.as_ref().unwrap();
+    assert_eq!(preview.project.tracks.len(),1);
+    assert!(preview.tx.ops.is_empty());
+    s.discard_preview();
+    assert_eq!(s.doc.project,before);
     std::fs::remove_file(path).ok();
 }
 
 #[test]
 fn stems_line_up() {
     let mut s = studio("Sam");
+    s.doc.project.tracks[2].name=s.doc.project.tracks[1].name.clone();
     let dir = std::env::temp_dir().join(format!("awra-stems-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     s.export_stems(dir.clone());
@@ -286,3 +295,37 @@ fn everyday_editing() {
     edit::add_marker(&mut s, 12.0, None);
     assert_eq!(s.doc.project.markers.len(), 1);
 }
+
+#[test]
+fn exclusive_mode_follows_the_microphone() {
+    let mut s = studio("Sam");
+    // asked while nothing is armed: nothing is reserved yet
+    let r = ask(&mut s, "mets le micro en mode exclusif");
+    assert_eq!(s.settings.exclusive, 1, "{r}");
+    assert_eq!(s.engine.exclusive_asked, 0);
+    // a track armed: taken at once
+    let id = s.doc.project.tracks[1].id;
+    s.commit_ops("Armer", vec![Op::SetTrack { id, field: TrackField::Armed(true) }]);
+    s.tick();
+    assert_eq!(s.engine.exclusive_asked, 1);
+    assert_eq!(crate::appctl::state(&s)["audio"]["exclusive"], "mic");
+    // disarmed: given back after a moment, not at once (arming again
+    // right away doesn't reopen the devices)
+    s.commit_ops("Désarmer", vec![Op::SetTrack { id, field: TrackField::Armed(false) }]);
+    s.tick();
+    assert_eq!(s.engine.exclusive_asked, 1);
+    pump_until(&mut [&mut s], |s| s[0].engine.exclusive_asked == 0);
+    // a take reserves the devices before it starts
+    let r = crate::appctl::action(&mut s, &serde_json::json!({"action": "set_audio", "exclusive": "both"}));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.engine.exclusive_asked, 0, "nothing in use: still shared");
+    s.toggle_record();
+    assert_eq!(s.engine.exclusive_asked, 2);
+    s.stop_recording();
+    // turned off: given back
+    assert!(crate::appctl::action(&mut s, &serde_json::json!({"action": "set_audio", "exclusive": "off"})).is_ok());
+    pump_until(&mut [&mut s], |s| s[0].engine.exclusive_asked == 0);
+    assert!(crate::appctl::action(&mut s, &serde_json::json!({"action": "set_audio", "exclusive": "loud"})).is_err());
+}
+
+mod creation;

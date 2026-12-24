@@ -30,7 +30,7 @@ const GHOST_LEN: f64 = 4.0;
 #[derive(Clone, Copy, Debug)]
 enum Drag {
     Seek,
-    Loop { from: f64 },
+    Loop { from: f64, press_x:f64, seek:f64 },
     Clip { track: Id, clip: Id, from: f64, press_x: f64, moved: bool },
     Volume { track: Id },
     Scroll { press_x: f64, from: f64 },
@@ -45,6 +45,7 @@ enum Drag {
 enum Hit {
     None,
     Ruler,
+    LoopToggle,
     Button(Id, u8),
     Volume(Id),
     Header(Id),
@@ -130,11 +131,11 @@ fn add_row_y(s: &Studio) -> f64 {
 }
 
 fn vol_pos(db: f64) -> f64 {
-    ((db + 40.0) / 46.0).clamp(0.0, 1.0)
+    ((db + 40.0) / 64.0).clamp(0.0, 1.0)
 }
 
 fn vol_from(p: f64) -> f64 {
-    (p.clamp(0.0, 1.0) * 46.0 - 40.0).clamp(-40.0, 6.0)
+    (p.clamp(0.0, 1.0) * 64.0 - 40.0).clamp(-40.0, 24.0)
 }
 
 /// Header buttons M, S, R: x offsets at y + 48.
@@ -183,7 +184,7 @@ fn hit(s: &Studio, v: &View, x: f64, y: f64) -> Hit {
         }
     }
     if y < RULER_H {
-        return if x > HEAD_W { Hit::Ruler } else { Hit::None };
+        return if x > HEAD_W { Hit::Ruler } else if !s.doc.project.tracks.is_empty() { Hit::LoopToggle } else { Hit::None };
     }
     let ay = add_row_y(s);
     if !s.doc.project.tracks.is_empty() && in_rect(x, y, (PILL_X, ay + 12.0, PILL_W, PILL_H)) {
@@ -262,6 +263,18 @@ fn shimmer(c: &awra::Canvas, x: f64, y: f64, w: f64, col: &RGBA, t: f64) {
     }
 }
 
+fn fit(c:&awra::Canvas, name:&str, style:Typography, room:f64)->String {
+    if c.text_width(name,style)<=room {return name.into();}
+    let mut result=String::new();
+    let limit=room-c.text_width("…",style);
+    for ch in name.chars(){
+        result.push(ch);
+        if c.text_width(&result,style)>limit {result.pop();break;}
+    }
+    result.push('…');
+    result
+}
+
 fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
     let t_now = now();
     let dark = StyleManager::default().is_dark();
@@ -286,6 +299,7 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
 
     c.fill_rect(HEAD_W, 0.0, w - HEAD_W, h, &well);
 
+    let mut numbers=Vec::new();
     // grid and ruler
     let beat = p.beat();
     let bar = beat * 4.0;
@@ -304,7 +318,7 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
             let major = (b as i64) % (step_bars as i64) == 0;
             c.fill_rect(x, RULER_H, 1.0, grid_h, &sep.with_alpha(if major { sep.alpha() } else { sep.alpha() * 0.45 }));
             if major {
-                c.text(x + 4.0, 3.0, &format!("{}", b as i64 + 1), Typography::Label, &muted);
+                numbers.push((x+4.,format!("{}",b as i64+1),muted));
             }
         }
         // beats, even in a bar whose start is out of view; numbered
@@ -318,50 +332,13 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
                 c.fill_rect(bx, RULER_H - 6.0, 1.0, 6.0, &sep);
                 c.fill_rect(bx, RULER_H, 1.0, grid_h, &sep.with_alpha(sep.alpha() * 0.25));
                 if px_bar > 260.0 {
-                    c.text(bx + 4.0, 3.0, &format!("{}.{}", b as i64 + 1, k + 1), Typography::Label, &muted.with_alpha(muted.alpha() * 0.6));
+                    numbers.push((bx+4.,format!("{}.{}",b as i64+1,k+1),muted.with_alpha(muted.alpha()*0.6)));
                 }
             }
         }
         b += 1.0;
     }
-    if hover == Hit::Ruler {
-        c.fill_rect(HEAD_W, 0.0, w - HEAD_W, RULER_H - 1.0, &fg.with_alpha(0.03));
-    }
-    c.fill_rect(HEAD_W, RULER_H - 1.0, w - HEAD_W, 1.0, &sep);
     let warn = style("warning", RGBA::new(0.95, 0.6, 0.2, 1.0));
-    // section and marker flags; a label that would run into the next one is cut
-    let mut flags: Vec<(f64, &str, RGBA)> = p.lyrics.iter().filter_map(|l| l.start.map(|t| (x_of(s, t), l.title.as_str(), accent))).collect();
-    flags.extend(p.markers.iter().map(|m| (x_of(s, m.time), m.name.as_str(), warn)));
-    flags.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (i, (x, title, accent)) in flags.iter().enumerate() {
-        let (x, title, accent) = (*x, *title, *accent);
-        let next = flags.get(i + 1).map(|f| f.0).unwrap_or(f64::INFINITY);
-        if x >= HEAD_W && x < w {
-            let room = next - x - 4.0;
-            let tw = c.text_width(title, Typography::Label) + 10.0;
-            c.fill_rect(x, 21.0, 1.5, 17.0, &accent);
-            if tw <= room {
-                c.round_rect(x, 21.0, tw, 17.0, 5.0, Some(&accent.with_alpha(0.16)), 0.0, None);
-                c.fill_rect(x, 21.0, 1.5, 17.0, &accent);
-                c.text(x + 5.0, 21.0, title, Typography::Label, &accent);
-            }
-        }
-    }
-    // markers: a faint line down the lanes (their flag joins the sections')
-    for m in &p.markers {
-        let x = x_of(s, m.time);
-        if x >= HEAD_W && x < w {
-            c.fill_rect(x, RULER_H, 1.0, h - RULER_H, &warn.with_alpha(0.35));
-        }
-    }
-    if let Some((a, bb)) = view.preview_loop.or(p.loop_region) {
-        let (xa, xb) = (x_of(s, a).max(HEAD_W), x_of(s, bb));
-        if xb > xa {
-            c.fill_rect(xa, 0.0, xb - xa, RULER_H - 2.0, &accent.with_alpha(0.14));
-            c.fill_rect(xa, RULER_H - 3.0, xb - xa, 2.0, &accent);
-        }
-    }
-
     // empty project: a welcome with actions
     view.empty_buttons.clear();
     if p.tracks.is_empty() && s.pending_imports.is_empty() {
@@ -393,13 +370,14 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
     }
 
     // tracks
+    let any_solo=p.tracks.iter().any(|other|other.solo);
     for (i, t) in p.tracks.iter().enumerate() {
         let y = track_y(s, i);
         if y > h || y + TRACK_H < RULER_H {
             continue;
         }
         let tc = color(&t.color);
-        let selected = s.selected == Some(t.id) && !s.show_master_chain;
+        let selected = (s.selected == Some(t.id) || s.dialogue.extra.contains(&t.id)) && !s.show_master_chain;
         if selected {
             c.fill_rect(0.0, y, w, TRACK_H, &accent.with_alpha(if dark { 0.10 } else { 0.07 }));
         } else if matches!(hover, Hit::Header(id) | Hit::Button(id, _) | Hit::Volume(id) if id == t.id) {
@@ -415,7 +393,8 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
         let pulse = ((t_now / 260.0).sin() * 0.5 + 0.5) as f32;
         // header
         c.round_rect(8.0, y + 8.0, 4.0, TRACK_H - 16.0, 2.0, Some(&tc), 0.0, None);
-        c.text(20.0, y + 6.0, &t.name, Typography::Body, &fg);
+        c.icon(if t.kind==TrackKind::Instrumental {"awra-studio-lyrics-symbolic"} else {"awra-studio-mic-symbolic"},18.,y+7.,15.,&if selected {tc} else {muted});
+        c.text(39.,y+5.,&fit(c,&t.name,Typography::Body,HEAD_W-62.),Typography::Body,&fg);
         let mut sub: Vec<String> = Vec::new();
         if !t.name.to_lowercase().contains(&t.kind.label().to_lowercase()) {
             sub.push(t.kind.label().to_string());
@@ -423,7 +402,21 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
         if let Some(o) = &t.owner {
             sub.push(o.clone());
         }
-        c.text(20.0, y + 24.0, &sub.join(" · "), Typography::Label, &muted);
+        let status=match hover {
+            Hit::Button(id,k) if id==t.id=> match k {
+                0=>if t.mute {"Réactiver le son"} else {"Couper le son"},
+                1=>if t.solo {"Quitter le solo"} else {"Écouter en solo"},
+                _=>if armed {"Arrêter la prise"} else if t.kind==TrackKind::Instrumental {"Piste instrumentale"} else {"Enregistrer ici"},
+            }.to_string(),
+            Hit::Volume(id) if id==t.id=>"Volume".into(),
+            _ if armed=>"Enregistrement".into(),
+            _ if t.mute=>"Muet".into(),
+            _ if t.solo=>"Solo".into(),
+            _ if any_solo=>"Hors solo".into(),
+            _ if selected=>"Sélection".into(),
+            _=>sub.join(" · "),
+        };
+        c.text(20.,y+25.,&fit(c,&status,Typography::Label,100.),Typography::Label,if armed {&danger} else if t.mute {&warn} else {&muted});
         if armed {
             c.circle(HEAD_W - 18.0, y + 15.0, 4.0 + pulse as f64, &danger.with_alpha(0.6 + 0.4 * pulse));
         }
@@ -448,7 +441,7 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
             } else {
                 fg.with_alpha(if hov { 0.16 } else { 0.08 })
             };
-            c.round_rect(*bx, y + 48.0, 24.0, 18.0, 5.0, Some(&bg), 0.0, None);
+            c.round_rect(*bx, y + 45.0, 24.0, 24.0, 5.0, Some(&bg), 0.0, None);
             let tw = c.text_width(lbl, Typography::Label);
             c.text(bx + (24.0 - tw) / 2.0, y + 49.0, lbl, Typography::Label, if on { &white } else if hov { &fg } else { &muted });
         }
@@ -457,11 +450,9 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
         let hov_v = hover == Hit::Volume(t.id) || matches!(view.drag, Some(Drag::Volume { track }) if track == t.id);
         c.round_rect(VOL_X, y + 54.0, vw, 6.0, 3.0, Some(&fg.with_alpha(if hov_v { 0.16 } else { 0.1 })), 0.0, None);
         c.round_rect(VOL_X, y + 54.0, vw * vol_pos(t.volume_db), 6.0, 3.0, Some(&tc.with_alpha(0.9)), 0.0, None);
-        if hov_v {
-            c.circle(VOL_X + vw * vol_pos(t.volume_db), y + 57.0, 6.0, &tc);
-        }
+        c.circle(VOL_X + vw * vol_pos(t.volume_db), y + 57.0, if hov_v {6.} else {4.}, &tc);
         let vt = format!("{:+.1} dB", t.volume_db);
-        c.text(VOL_X + vw - c.text_width(&vt, Typography::Label), y + 36.0, &vt, Typography::Label, &muted);
+        c.text(VOL_X + vw - c.text_width(&vt, Typography::Label), y + 25.0, &vt, Typography::Label, &muted);
         let live = s.engine.is_playing() || s.recording.is_some();
         if let Some(m) = s.engine.shared.meters.try_lock().filter(|_| live) {
             if let Some((_, l, r)) = m.tracks.iter().find(|x| x.0 == t.id) {
@@ -571,7 +562,7 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
             }
             // the name sticks to the left edge of what is visible
             if cx1 - cx0 > 60.0 {
-                c.text(cx0 + 8.0, y + 8.0, &clip.name, Typography::Label, &fg);
+                c.text(cx0 + 8.0, y + 8.0, &fit(c,&clip.name,Typography::Label,cx1-cx0-16.), Typography::Label, &fg);
             }
         }
         // files being imported into this track
@@ -671,6 +662,69 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
 
     c.fill_rect(HEAD_W - 1.0, 0.0, 1.0, h, &sep);
 
+    // Keep the ruler above vertically scrolling lanes.
+    if s.scroll_y>0. {
+        c.fill_rect(0.,0.,w,RULER_H,&canvas.with_alpha(1.));
+        c.fill_rect(HEAD_W,0.,w-HEAD_W,RULER_H,&well);
+    }
+    for (x,n,ink) in numbers {c.text(x,3.,&n,Typography::Label,&ink);}
+    if hover == Hit::Ruler {
+        c.fill_rect(HEAD_W, 0.0, w - HEAD_W, RULER_H - 1.0, &fg.with_alpha(0.03));
+    }
+    c.fill_rect(HEAD_W, RULER_H - 1.0, w - HEAD_W, 1.0, &sep);
+    // section and marker flags; a label that would run into the next one is cut
+    let mut flags: Vec<(f64, &str, RGBA)> = p.lyrics.iter().filter_map(|l| l.start.map(|t| (x_of(s, t), l.title.as_str(), accent))).collect();
+    flags.extend(p.markers.iter().map(|m| (x_of(s, m.time), m.name.as_str(), warn)));
+    flags.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (i, (x, title, accent)) in flags.iter().enumerate() {
+        let (x, title, accent) = (*x, *title, *accent);
+        let next = flags.get(i + 1).map(|f| f.0).unwrap_or(f64::INFINITY);
+        if x >= HEAD_W && x < w {
+            let room = next - x - 4.0;
+            let tw = c.text_width(title, Typography::Label) + 10.0;
+            c.fill_rect(x, 21.0, 1.5, 17.0, &accent);
+            if tw <= room.min(w-x) {
+                c.round_rect(x, 21.0, tw, 17.0, 5.0, Some(&accent.with_alpha(0.16)), 0.0, None);
+                c.fill_rect(x, 21.0, 1.5, 17.0, &accent);
+                c.text(x + 5.0, 21.0, title, Typography::Label, &accent);
+            }
+        }
+    }
+    // markers: a faint line down the lanes (their flag joins the sections')
+    for m in &p.markers {
+        let x = x_of(s, m.time);
+        if x >= HEAD_W && x < w {
+            c.fill_rect(x, RULER_H, 1.0, h - RULER_H, &warn.with_alpha(0.35));
+        }
+    }
+    let region=view.preview_loop.or(p.loop_region);
+    if !p.tracks.is_empty() {
+        let active=region.is_some();
+        let ink=if active {on_accent} else {fg};
+        let caption=if let Some((a,b))=region {
+            let n=format!("{:.2}",(b-a)/bar);
+            format!("Boucle  ·  {} mes.",n.trim_end_matches('0').trim_end_matches('.').replace('.',","))
+        } else if s.loop_clip().is_some() {"Boucler le clip".into()} else if s.create.focus.is_some() {"Boucler la sélection".into()} else {"Boucler 4 mesures".into()};
+        let hovered=hover==Hit::LoopToggle;
+        c.round_rect(9.,5.,HEAD_W-19.,32.,9.,Some(&if active {accent} else {fg.with_alpha(if hovered {0.15} else {0.065})}),0.,None);
+        c.icon("media-playlist-repeat-song-symbolic",19.,13.,16.,&ink);
+        c.text(43.,12.,if active && hovered {"Désactiver"} else {&caption},Typography::Label,&ink);
+    }
+    if let Some((a, bb)) = region {
+        let (xa, xb) = (x_of(s, a).max(HEAD_W), x_of(s, bb));
+        if xb > xa && xa<w {
+            c.fill_rect(xa, 0.0, xb - xa, RULER_H - 2.0, &accent.with_alpha(0.14));
+            c.fill_rect(xa, RULER_H - 3.0, xb - xa, 2.0, &accent);
+            for x in [x_of(s,a),xb] {
+                if x>=HEAD_W && x<=w {
+                    c.fill_rect(x,RULER_H,1.,grid_h,&accent.with_alpha(0.55));
+                    c.round_rect((x-4.).max(HEAD_W),23.,8.,18.,3.,Some(&accent),0.,None);
+                }
+            }
+        }
+    }
+
+
     // playhead
     let px = x_of(s, s.engine.position());
     if px >= HEAD_W && px <= w {
@@ -724,14 +778,16 @@ fn press(s: &mut Studio, view: &mut View, x: f64, y: f64, button: i32, n_press: 
         Hit::Ruler => {
             let t = t_of(s, x);
             if n_press >= 2 {
-                s.commit_ops("Boucle retirée", vec![Op::SetProject { field: studio_core::ops::ProjectField::LoopRegion(None) }]);
-            } else if shift_held() {
-                view.drag = Some(Drag::Loop { from: snap(s, t) });
-            } else {
-                s.seek(t);
-                view.drag = Some(Drag::Seek);
+                if s.doc.project.loop_region.is_some() { s.quick_loop(None); }
+            } else if s.recording.is_none() && s.create.count.is_none() {
+                let edge = s.doc.project.loop_region.and_then(|(a,b)| {
+                    if (x_of(s,a)-x).abs()<8.0 {Some(b)}
+                    else if (x_of(s,b)-x).abs()<8.0 {Some(a)} else {None}
+                });
+                view.drag=Some(Drag::Loop {from:edge.unwrap_or_else(||snap(s,t)),press_x:x,seek:t});
             }
         }
+        Hit::LoopToggle => s.quick_loop(None),
         Hit::AddPill => return Action::AddMenu,
         Hit::Button(track, k) => {
             let Some(t) = s.doc.project.track(track).cloned() else { return Action::None };
@@ -759,6 +815,8 @@ fn press(s: &mut Studio, view: &mut View, x: f64, y: f64, button: i32, n_press: 
             view.drag = Some(Drag::Volume { track });
         }
         Hit::Header(track) => {
+            s.create.focus=None;
+            s.selected_clip=None;
             s.selected = Some(track);
             s.show_master_chain = false;
             s.ui_revision += 1;
@@ -767,6 +825,7 @@ fn press(s: &mut Studio, view: &mut View, x: f64, y: f64, button: i32, n_press: 
             }
         }
         Hit::Clip(track, clip) => {
+            s.create.focus=None;
             s.selected = Some(track);
             s.show_master_chain = false;
             s.selected_clip = Some((track, clip));
@@ -799,11 +858,9 @@ fn press(s: &mut Studio, view: &mut View, x: f64, y: f64, button: i32, n_press: 
 
 fn motion(s: &mut Studio, view: &mut View, x: f64) {
     match view.drag {
-        Some(Drag::Seek) => {
-            let t = t_of(s, x.max(HEAD_W));
-            s.seek(t);
-        }
-        Some(Drag::Loop { from }) => {
+        Some(Drag::Seek) => s.seek(t_of(s,x.max(HEAD_W))),
+        Some(Drag::Loop { from,press_x,.. }) => {
+            if (press_x-x).abs()<4. && view.preview_loop.is_none(){return;}
             let t = snap(s, t_of(s, x.max(HEAD_W)));
             view.preview_loop = Some((from.min(t), from.max(t)));
         }
@@ -849,10 +906,11 @@ fn motion(s: &mut Studio, view: &mut View, x: f64) {
 
 fn release(s: &mut Studio, view: &mut View) {
     if let Some((a, b)) = view.preview_loop.take() {
-        if b - a > 0.2 {
-            s.commit_ops("Boucle", vec![Op::SetProject { field: studio_core::ops::ProjectField::LoopRegion(Some((a, b))) }]);
-            s.seek(a);
+        if b - a > 0.05 && s.doc.project.loop_region!=Some((a,b)) {
+            crate::edit::set_loop(s,a,b);
         }
+    } else if let Some(Drag::Loop{seek,..})=view.drag {
+        s.seek(seek);
     }
     if let Some(Drag::Clip { track, clip, moved: true, .. }) = view.drag {
         if let Some((_, st)) = view.preview {
@@ -1062,7 +1120,7 @@ fn lane_menu(s: &S, area: &DrawingArea, track: Option<Id>, t: f64, x: f64, y: f6
     let has_loop = s.borrow().doc.project.loop_region.is_some();
     if has_loop {
         entry(&pop, &col, s, "Retirer la boucle", None, |st| {
-            st.commit_ops("Boucle retirée", vec![Op::SetProject { field: studio_core::ops::ProjectField::LoopRegion(None) }]);
+            st.quick_loop(None);
         });
     }
     // markers near the click
@@ -1199,8 +1257,59 @@ fn cursor_for(h: Hit, drag: Option<Drag>) -> &'static str {
         (_, Hit::Clip(..)) => "grab",
         (_, Hit::Button(..) | Hit::AddPill | Hit::Empty(_) | Hit::Header(_)) => "pointer",
         (_, Hit::Volume(_)) => "ew-resize",
-        (_, Hit::Ruler) => "text",
+        (_, Hit::LoopToggle) => "pointer",
+        (_, Hit::Ruler) => "ew-resize",
         _ => "default",
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+    #[test]
+    fn ruler_click_draw_resize_and_clear() {
+        let mut s=crate::tests::studio("Boucle");
+        let mut view=View::default();
+        s.doc.project.loop_region=None;
+        let bar=s.doc.project.beat()*4.;
+        let x=x_of(&s,bar);
+        let y=x_of(&s,bar*3.);
+        let z=x_of(&s,bar*4.);
+        press(&mut s,&mut view,x,12.,1,1);
+        motion(&mut s,&mut view,x+1.);
+        release(&mut s,&mut view);
+        assert!(s.doc.project.loop_region.is_none());
+        press(&mut s,&mut view,y,12.,1,1);
+        motion(&mut s,&mut view,x);
+        release(&mut s,&mut view);
+        assert_eq!(s.doc.project.loop_region,Some((bar,3.*bar)));
+        press(&mut s,&mut view,y,12.,1,1);
+        motion(&mut s,&mut view,z);
+        release(&mut s,&mut view);
+        assert_eq!(s.doc.project.loop_region,Some((bar,4.*bar)));
+        press(&mut s,&mut view,50.,12.,1,1);
+        assert_eq!(s.doc.project.loop_region,None);
+        s.undo();
+        assert_eq!(s.doc.project.loop_region,Some((bar,4.*bar)));
+    }
+    #[test]
+    fn exact_clip_and_three_bar_shortcut() {
+        let mut s=crate::tests::studio("Prise");
+        s.doc.project.loop_region=None;
+        let t=s.voice().unwrap();
+        let clip=&t.clips[0];
+        let span=(clip.start,clip.end());
+        let target=(t.id,clip.id);
+        s.selected=Some(target.0);
+        s.selected_clip=Some(target);
+        s.quick_loop(None);
+        assert_eq!(s.doc.project.loop_region,Some(span));
+        s.quick_loop(Some(3));
+        let (a,b)=s.doc.project.loop_region.unwrap();
+        assert!((b-a-12.*s.doc.project.beat()).abs()<1e-6);
+        s.recording=s.selected;
+        s.quick_loop(None);
+        assert_eq!(s.doc.project.loop_region,Some((a,b)));
     }
 }
 
@@ -1228,6 +1337,15 @@ impl TimelinePanel {
                 SHIFT.with(|x| x.set(args.mods().bits() & 1 != 0));
                 let action = {
                     let Ok(mut st) = s.try_borrow_mut() else { return };
+                    if args.button()==1 {
+                        match hit(&st,&v.borrow(),args.x(),args.y()){
+                            Hit::Header(id)|Hit::Lane(id)|Hit::Clip(id,_)|Hit::Edge(id,_,_) if args.mods().bits() & 2 !=0=>{
+                                st.toggle_chat_track(id);return;
+                            }
+                            Hit::Header(_)|Hit::Lane(_)|Hit::Clip(_,_)|Hit::Edge(_,_,_)=>st.dialogue.extra.clear(),
+                            _=>{}
+                        }
+                    }
                     press(&mut st, &mut v.borrow_mut(), args.x(), args.y(), args.button() as i32, args.n_press())
                 };
                 match action {
@@ -1255,6 +1373,17 @@ impl TimelinePanel {
                 }
                 let h = hit(&st, &vw, args.x(), args.y());
                 if vw.hover != Some(h) || dragging {
+                    if !dragging {
+                        let tip=match h {
+                            Hit::Ruler=>Some("Glisse pour boucler · Tire une extrémité pour ajuster · Double-clic pour retirer"),
+                            Hit::LoopToggle=>Some("Activer ou couper la boucle · Glisse sur les mesures pour la dessiner"),
+                            Hit::Volume(_)=>Some("Glisse pour régler le volume · Double-clic pour revenir à 0 dB"),
+                            Hit::Header(id)=>st.doc.project.track(id).map(|t|t.name.as_str()),
+                            Hit::Clip(id,clip)=>st.doc.project.track(id).and_then(|t| t.clip(clip)).map(|c|c.name.as_str()),
+                            _=>None,
+                        };
+                        ar.set_tooltip_text(tip);
+                    }
                     vw.hover = Some(h);
                     ar.set_cursor_from_name(Some(cursor_for(h, vw.drag)));
                     ar.queue_draw();

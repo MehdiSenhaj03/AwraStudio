@@ -25,7 +25,11 @@ pub fn is_audio_file(path: &Path) -> bool {
 /// Decodes a whole file into a planar buffer at its own rate.
 pub fn decode_file(path: &Path) -> Result<AudioBuffer> {
     let file = std::fs::File::open(path).with_context(|| format!("ouverture de {}", path.display()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    decode_source(path, Box::new(file))
+}
+
+fn decode_source(path: &Path, source: Box<dyn symphonia::core::io::MediaSource>) -> Result<AudioBuffer> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -93,7 +97,12 @@ pub fn decode_file(path: &Path) -> Result<AudioBuffer> {
 
 /// Decodes and converts to the project's rate.
 pub fn load(path: &Path, rate: u32) -> Result<AudioBuffer> {
-    Ok(decode_file(path)?.resampled(rate))
+    Ok(decode_file(path)?.into_sample_rate(rate))
+}
+
+/// Decode the exact bytes that the import cache fingerprinted.
+pub fn load_bytes(path: &Path, bytes: Vec<u8>, rate: u32) -> Result<AudioBuffer> {
+    Ok(decode_source(path, Box::new(std::io::Cursor::new(bytes)))?.into_sample_rate(rate))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

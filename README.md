@@ -6,24 +6,29 @@ Un studio musical natif, simple à prendre en main, libre d'aller loin, avec
 un **ingénieur du son IA qui agit** et des **sessions à plusieurs sans
 serveur**. Construit en Rust sur le framework [Awra](https://github.com/MehdiSenhajYnov/Awra).
 
+**[Créer ton premier refrain](docs/CREATION.md)** · Commence avec la voix, une
+instru ou quelques mots. Dans **Créer**, compare les prises, recale une phrase,
+essaie un effet d’après un extrait et exporte le résultat. Le guide explique
+aussi comment activer l’écoute GPT et connecter Suno.
+
 ![Awra Studio : l'IA vient de finaliser un morceau](docs/screenshots/ia-finaliser.png)
 
 ## Ce qu'on peut faire
 
 - **Poser une instru, enregistrer, finir le son.** Glisse une instru dans
-  la fenêtre (son tempo et sa tonalité sont détectés), arme une piste,
-  appuie sur `R`, chante. « Finaliser le morceau » traite les voix, fait de
-  la place dans l'instru, équilibre et masterise : un vrai rendu, pas une
-  maquette. Export WAV 16/24/32 bits avec mesure LUFS / true peak, et
-  export des pistes séparées (stems) calées sur le début.
+  la fenêtre et clique sur **Chanter ici**. Pour partir de ta voix seule,
+  choisis **Chanter maintenant**. Dans **Finir**, compare le mix proposé
+  avec ta version, garde le résultat et exporte en WAV, en MP3 avec FFmpeg
+  ou en pistes séparées calées sur le début.
 - **Parler à l'ingénieur IA** : « rends ma voix plus propre », « mets un
   autotune bien calibré », « ma voix est étouffée », « fais ressortir les
   adlibs », « mixe nos deux voix », « fais un mastering propre », « essaie
   un rendu plus mélodique », « propose plusieurs variantes »… Il écoute
   (analyse), décide, règle les effets lui-même ; chaque action a son bouton
   **Annuler**. Après une prise, il propose spontanément des améliorations.
-- **Références** : importe un morceau dont tu aimes le son, l'IA en
-  reprend l'autotune, la réverbe, l'ambiance, l'équilibre et le niveau.
+- **Effets sur exemple**. Découpe à l’écoute le passage qui t’intéresse
+  et choisis les mots de ta voix à traiter. Le studio propose une
+  approximation que tu peux régler ou abandonner.
 - **Interface à ta main** : panneaux déplaçables, redimensionnables,
   masquables (mode édition `Ctrl+E`), espaces prêts (Enregistrement,
   Écriture, Mixage, Minimal, À plusieurs)… et l'IA réorganise l'interface
@@ -79,9 +84,10 @@ libres, connecte ce que tu as déjà (Projet ▸ Réglages de l'assistant) :
 | OpenAI (clé API) | une clé OpenAI |
 | Modèle local | Ollama, LM Studio, llama.cpp… (API compatible OpenAI, `http://localhost:11434/v1` par défaut) |
 
-Le modèle agit par les mêmes outils que l'interface (22 outils : analyse,
-chaînes de voix, mix, mastering, références, variantes, interface…). Si le
-modèle échoue, l'ingénieur local prend le relais.
+Le dialogue dispose d’outils pour l’analyse, les essais, les effets, le mix,
+les références et l’interface. Les actions d’écoute audio GPT nécessitent une
+clé API OpenAI. Suno se connecte séparément via MCP. Les commandes locales
+restent disponibles hors ligne.
 
 ## Installer depuis les sources
 
@@ -147,7 +153,8 @@ L'exécutable ne dépend que de DLL du système.
 | `Échap` | désélectionner le clip |
 | double-clic sur le volume d'une piste | remettre à 0 dB |
 | `Ctrl+molette` | zoom ; `Maj+molette` : défiler dans le temps |
-| `Maj+glisser` sur la règle | boucle (double-clic sur la règle : la retirer) |
+| Glisser sur la règle | dessiner une boucle, tirer ses bords pour l’ajuster, double-cliquer pour la retirer |
+| Bouton au-dessus des pistes | boucler le clip sélectionné ou désactiver la boucle |
 | double-clic / clic droit sur une piste | renommer, type, couleur, dupliquer, monter / descendre, supprimer |
 | `Ctrl+E` | personnaliser l'interface |
 | `Ctrl+S` | enregistrer le projet |

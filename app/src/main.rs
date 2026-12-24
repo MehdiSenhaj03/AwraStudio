@@ -15,11 +15,17 @@
 mod aihost;
 mod appctl;
 mod assets;
+mod create;
+mod services;
 mod demo;
 mod edit;
+mod plugins;
+mod bank;
 mod settings;
+mod profiles;
 mod studio;
 mod ui;
+mod vendor;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +54,10 @@ fn initial_document(args: &[String]) -> (studio_core::Document, Vec<(String, stu
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(p) = arg_value(&args, "--instrument-worker") {
+        plugins::worker(std::path::Path::new(&p));
+        return;
+    }
     if let Some(p) = arg_value(&args, "--scan-plugin") {
         let list = studio_plugins::scan_file(&PathBuf::from(p)).unwrap_or_default();
         println!("{}", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()));
@@ -65,6 +75,10 @@ fn main() {
     let mut settings = settings::Settings::load();
     if shot.is_some() {
         settings = settings::Settings { user_name: "Sam".into(), ..Default::default() };
+        // Check the installed session in the settings capture without submitting any prompt.
+        if args.iter().any(|a| a=="--check-chatgpt") && arg_value(&args,"--ask").is_none() {
+            settings.ai.kind=studio_ai::ProviderKind::CodexCli;
+        }
     }
     let mut st = Studio::new(doc, settings);
     for (id, b) in bufs {
@@ -80,6 +94,33 @@ fn main() {
                 .unwrap_or((1440, 900));
             let window = awra::Window::offscreen("Awra Studio", w, h, 1.0);
             let ui = ui::Ui::build(&s, window.clone());
+            if let Some(page)=arg_value(&args,"--page"){
+                use create::Page;
+                let mut st=s.borrow_mut();
+                if let Some(file)=arg_value(&args,"--reference"){st.add_reference(std::path::Path::new(&file));}
+                st.change_page(match page.as_str(){
+                    "pitch"=>Page::Voice,"music"=>Page::Music,"voice"=>Page::Voice,"example"=>Page::Example,"arrange"=>Page::Arrange,"finish"=>Page::Finish,_=>Page::Sing,
+                });
+                if args.iter().any(|a|a=="--demo-takes") {
+                    if let Some((track,clip))=st.voice().and_then(|t|Some((t.id,t.clips.first()?.clone()))){
+                        for n in 1..=5 {
+                            let mut take=clip.clone();
+                            take.id=studio_core::model::new_id();
+                            take.length*=0.5+n as f64/10.;
+                            st.doc.project.takes.push((track,take));
+                        }
+                        st.set_loop(Some((clip.start,clip.end())));
+                    }
+                }
+                if page=="pitch"{st.create.voice_tab=4;st.run_create(|s|s.open_pitch());}
+            }
+            if args.iter().any(|a|a=="--demo-suno-results"){
+                let mut st=s.borrow_mut();
+                let t=st.dialogue.current_mut();
+                t.library=true;
+                t.results=vec![("demo-a".into(),"Sunny Bounce".into()),("demo-b".into(),"Sunny Soul Bounce".into())];
+                st.ui_revision+=1;
+            }
             window.set_default_size(w, h);
             if let Some(l) = arg_value(&args, "--layout") {
                 ui.apply_layout(&s, studio_ai::LayoutCommand::Preset { name: l });
@@ -132,11 +173,28 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(15));
                 let busy = {
                     let st = s.borrow();
-                    st.ai_busy.is_some() || st.assets.is_loading()
+                    st.ai_busy.is_some() || st.assets.is_loading() || st.create.job.is_some()
                 };
                 if !busy && start.elapsed() > Duration::from_millis(1500) {
                     break;
                 }
+            }
+            if args.iter().any(|a|a=="--demo-curve"){
+                let mut st=s.borrow_mut();
+                if let Some(ed)=st.create.pitch.as_mut(){
+                    for (t,v) in [(0.,0.35),(2.7,0.35),(5.,0.96),(8.,0.58),(10.,0.84),(13.,0.94),(16.,0.4)]{ed.insert(t,v);}
+                    if let Some(key)=ed.lane.keys.get_mut(2){key.shape=studio_core::model::PitchShape::Bezier(0.94,0.16);}
+                    if args.iter().any(|a|a=="--demo-zoom"){ed.navigate(0.35,0.32,0.);}
+                    ed.key=Some(2);ed.cursor=5.;
+                    if args.iter().any(|a|a=="--demo-targets"){
+                        ed.lane.targets.clear();ed.lane.voiced_only=false;
+                        let n=ed.regions[0].note as f64;
+                        for (t,v) in [(4.,n),(5.,n+2.),(6.,n+2.),(7.,n-1.),(8.,n)]{ed.add_target(t,v);}
+                        ed.target_key=Some(1);ed.cursor=5.; if args.iter().any(|a|a=="--demo-range"){ed.range=Some((4.8,6.35));}
+                    }else{ed.target_mode=false;}
+                }
+                if args.iter().any(|a|a=="--demo-targets"){st.engine.seek(5.4);}
+                st.ui_revision+=1;
             }
             if let Some(xy) = arg_value(&args, "--drop-hover") {
                 // a file dragged over the timeline at x,y
@@ -151,6 +209,10 @@ fn main() {
             for _ in 0..10 {
                 awra::pump();
                 std::thread::sleep(Duration::from_millis(20));
+            }
+            if args.iter().any(|a|a=="--check-controls") && args.iter().any(|a|a=="--demo"){
+                window.render_offscreen(true);
+                ui.check_controls(&s);
             }
             if std::env::var("AWRA_STUDIO_DEBUG").is_ok() {
                 eprintln!("layout: {}", ui.dock.layout().map(|l| l.to_text()).unwrap_or_default());
@@ -177,6 +239,9 @@ fn main() {
                 w.render_offscreen(true);
                 w.snapshot_png(&png.replace(".png", &format!("-win{i}.png")));
             }
+            window.render_offscreen(true);
+            // The first allocation gives responsive panels their actual dock widths.
+            ui.frame(&s);
             window.render_offscreen(true);
             if !window.snapshot_png(&png) {
                 eprintln!("capture impossible");

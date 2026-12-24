@@ -13,6 +13,8 @@ pub mod graph;
 pub mod io;
 pub mod loudness;
 pub mod pitch;
+pub mod rhythm;
+pub mod backing;
 
 pub use buffer::{AudioBuffer, Peaks};
 pub use effects::Processor;

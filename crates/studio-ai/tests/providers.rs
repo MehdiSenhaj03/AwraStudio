@@ -171,6 +171,60 @@ fn failing_provider_falls_back_to_the_local_engineer() {
 }
 
 #[test]
+#[cfg(windows)]
+fn windows_cli_protocol_applies_one_confirmed_action(){
+    let path=std::env::temp_dir().join(format!("studio cli {}.cmd",std::process::id()));
+    std::fs::write(&path,"@echo off\r\nmore >nul\r\necho {\"say\":\"OK\",\"calls\":[{\"tool\":\"set_track\",\"args\":{\"track\":\"Voix\",\"pan\":0.3}}],\"done\":true}\r\n").unwrap();
+    let cfg=ProviderConfig{kind:ProviderKind::CodexCli,command:format!("\"{}\" exec -",path.display()),..Default::default()};
+    let mut h=host();
+    let r=studio_ai::run_turn(&cfg,&[],"une demande avec accents, guillemets, & et |",&mut h,None,&mut |_|{});
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(r.failure,None);
+    assert_eq!(r.fallback_reason,None);
+    assert_eq!(h.doc.project.tracks[0].pan,0.3);
+    assert_eq!(r.committed.len(),1);
+}
+
+#[test]
+#[cfg(windows)]
+fn a_failed_mix_tool_never_reports_success(){
+    let path=std::env::temp_dir().join(format!("studio failed tool {}.cmd",std::process::id()));
+    std::fs::write(&path,"@echo off\r\nmore >nul\r\necho {\"say\":\"OK\",\"calls\":[{\"tool\":\"not_a_tool\",\"args\":{}}],\"done\":true}\r\n").unwrap();
+    let cfg=ProviderConfig{kind:ProviderKind::CodexCli,command:format!("\"{}\" exec -",path.display()),..Default::default()};
+    let mut h=host();
+    let r=studio_ai::run_turn(&cfg,&[],"demande",&mut h,None,&mut |_|{});
+    std::fs::remove_file(path).unwrap();
+    assert!(r.failure.is_some());
+    assert_ne!(r.reply,"OK");
+    assert!(r.committed.is_empty());
+}
+
+#[test]
+fn unavailable_codex_never_silently_edits_the_song(){
+    let cfg=ProviderConfig{kind:ProviderKind::CodexCli,command:"awra-nonexistent-codex-xyz".into(),..Default::default()};
+    let mut h=host();
+    let before=h.doc.project.clone();
+    let r=studio_ai::run_turn(&cfg,&[],"fais ressortir la voix",&mut h,None,&mut |_|{});
+    assert!(r.failure.is_some());
+    assert_eq!(h.doc.project,before);
+    assert!(r.fallback_reason.is_none());
+}
+
+#[test]
+#[ignore = "Requires a signed-in ChatGPT session and sends only a synthetic test project"]
+fn codex_chatgpt_smoke(){
+    use studio_ai::agent::{codex_session,CodexSession};
+    assert_eq!(codex_session("",false,||{}),Ok(CodexSession::ChatGpt));
+    let cfg=ProviderConfig{kind:ProviderKind::CodexCli,..Default::default()};
+    let mut h=host();
+    let r=studio_ai::run_turn(&cfg,&[],"Test du studio sur une piste fictive. Utilise set_track pour régler le panoramique de Voix à 0.3. Réponds uniquement par le protocole JSON demandé.",&mut h,None,&mut |_|{});
+    assert_eq!(r.failure,None);
+    assert_eq!(r.fallback_reason,None);
+    assert_eq!(h.doc.project.tracks[0].pan,0.3);
+    assert_eq!(r.committed.len(),1);
+}
+
+#[test]
 fn cli_bridge_protocol() {
     // a fake CLI: prints a JSON action whatever the prompt
     let dir = std::env::temp_dir().join(format!("awra-cli-{}", std::process::id()));
@@ -195,4 +249,21 @@ fn cli_bridge_protocol() {
         assert_eq!(h.doc.project.tracks[0].effects.len(), 1);
     }
     std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn astra_responses_loop_carries_tool_output_without_replaying(){
+    let (url,seen)=mock(vec![
+      json!({"output":[{"type":"function_call","call_id":"c1","name":"set_track","arguments":"{\"track\":\"Voix\",\"pan\":0.4}"}]}),
+      json!({"output":[{"type":"message","content":[{"type":"output_text","text":"C’est prêt."}]}]})
+    ]);
+    let cfg=ProviderConfig{kind:ProviderKind::OpenAi,api_key:"test".into(),base_url:url,..Default::default()};
+    let mut h=host();
+    let t=studio_ai::run_turn(&cfg,&[],"un peu à droite",&mut h,None,&mut |_|{});
+    assert_eq!(t.reply,"C’est prêt.");
+    assert_eq!(h.doc.project.tracks[0].pan,0.4);
+    let reqs=seen.lock().unwrap();
+    assert_eq!(reqs[0].1["model"],"gpt-6.3-astra");
+    assert_eq!(reqs[0].1["store"],false);
+    assert_eq!(reqs[1].1["input"].as_array().unwrap().last().unwrap()["call_id"],"c1");
 }

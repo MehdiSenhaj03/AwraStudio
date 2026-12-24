@@ -24,6 +24,16 @@ pub fn definitions() -> Vec<ToolDef> {
     let track = json!({"type": "string", "description": "Nom ou id de la piste ; « master » pour le bus master."});
     vec![
         ToolDef {
+            name: "pitch_editor",
+            description: "Éditeur AutoTune natif, y compris les brouillons. command=status, open (track, start/end en secondes projet, reprend aussi les brouillons), read (part=regions, targets, sung [seconde,MIDI], keys, sections, offset par pages de 48). Les notes détectées ont déjà des points en palier. Lis part=targets puis modifie par index. Pour toute écriture fournis version=current.version. edit accepte edits ordonnés et annulables ensemble, index dès 0 après opérations précédentes. op=target (note MIDI 24..96) ou key (intensité 0..1) avec time,value,shape=Hold/Linear/Smooth/In/Out ou {Bezier:[0..1,0..1]} pour key. Avec index modifie, delete:true supprime. op=block index note amount, split index time, settings strength speed_ms, section start end value, reset part=targets/blocks/intensity/all ou detected pour reconstruire les points automatiques. command=reset_range avec start,end et part=notes/intensity/all restaure uniquement ce passage. command=view avec tab=targets/blocks/intensity, solo,bypass,loop ou view={start,end}, loop:null pour tout. preview prépare le rendu pour analyze_mix, seek avec time déplace la lecture, play lance la lecture, pause reste sur place, stop revient au départ de la lecture, undo, redo, close conserve le brouillon, apply valide dans le projet.",
+            parameters: obj(json!({"command":{"type":"string","enum":["status","open","read","edit","reset_range","view","preview","seek","play","pause","stop","apply","undo","redo","close"]},"time":{"type":"number"},"track":track,"start":{"type":"number"},"end":{"type":"number"},"part":{"type":"string"},"offset":{"type":"integer"},"version":{"type":"string"},"edits":{"type":"array","items":{"type":"object"}},"tab":{"type":"string"},"solo":{"type":"boolean"},"bypass":{"type":"boolean"},"loop":{},"view":{"type":"object"}}),&["command"]),
+        },
+        ToolDef {
+            name: "studio_controls",
+            description: "Découvre les panneaux musicaux sans argument puis lis panel, offset par pages de 32. Pour agir sur une commande disponible fournis panel, id, version du panneau et value : rien pour click, booléen toggle, nombre number, index dès 0 select, chaîne text, {x,y,to_x?,to_y?,double?,right?} pixels locaux canvas. Relis le panneau pour vérifier. Pas de contournement des validations manuelles ni des limites de sélection.",
+            parameters: obj(json!({"panel":{"type":"string"},"offset":{"type":"integer"},"id":{"type":"integer"},"version":{"type":"string"},"value":{}}), &[]),
+        },
+        ToolDef {
             name: "get_project",
             description: "Lit l'état du projet : pistes (type, volume, pan, effets et paramètres), master, tempo, tonalité, paroles, références, variantes.",
             parameters: obj(json!({}), &[]),
@@ -35,7 +45,7 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "analyze_mix",
-            description: "Écoute le mix complet (loudness, crête, équilibre tonal, largeur) et la loudness de chaque piste traitée.",
+            description: "Mesure localement le mix ou l’essai actif et chaque piste traitée sur le passage demandé. Données numériques, sans transmission audio. Les solos et mutes s’appliquent au mix.",
             parameters: obj(json!({}), &[]),
         },
         ToolDef {
@@ -163,6 +173,62 @@ pub fn definitions() -> Vec<ToolDef> {
             parameters: obj(json!({}), &[]),
         },
         ToolDef {
+            name:"render_sources",
+ description:"Pour traitement par code local, copie uniquement les pistes sélectionnées brutes de la zone en WAV dans le dossier audio de ce projet. Renvoie leurs chemins. Aucun envoi externe.",
+ parameters:obj(json!({}),&[]),
+ },
+ ToolDef{
+ name:"read_melody",
+ description:"Relève sur les voix sélectionnées les notes MIDI, positions et durées en temps pour écrire toi-même une partition ou préparer Suno. Les données sont relatives au début du passage.",
+ parameters:obj(json!({}),&[]),
+ },
+ ToolDef{
+ name:"sound_library",
+ description:"Cherche dans les instruments et effets du studio, VST3 installés inclus. query est une sous-chaîne (ex. sax). offset par pages de 48. Avec id, renvoie les réglages, chaîne ou paramètres VST3 [id,nom,valeur normalisée] filtrables par query. Sans id, liste [id,nom,famille].",
+ parameters:obj(json!({"kind":{"type":"string","enum":["instrument","effect"]},"query":{"type":"string"},"id":{"type":"string"},"offset":{"type":"integer"}}),&["kind"]),
+ },
+ ToolDef{
+ name:"save_sound",
+ description:"Mémorise sous name (même nom remplace) un instrument id avec params ou une chaîne d’effets chain. L’id retourné se rejoue via audition ou compose_audio.",
+ parameters:obj(json!({"kind":{"type":"string","enum":["instrument","effect"]},"name":{"type":"string"},"id":{"type":"string"},"params":{"type":"object"},"chain":{"type":"array","items":{"type":"object"}}}),&["name","kind"]),
+ },
+ ToolDef{
+ name:"search_vst3",description:"Recherche publique GitHub par mots-clés techniques uniquement, sans données personnelles. automatic_install contient les paquets vérifiés installables, github_discovery_only des liens informatifs.",
+ parameters:obj(json!({"query":{"type":"string"}}),&["query"]),
+ },
+ ToolDef{
+ name:"install_vst3",description:"Installe localement un VST3 Windows x64 via un id automatic_install. Utilise ensuite son nouvel id vst:… dans sound_library puis audition.",
+ parameters:obj(json!({"id":{"type":"string"}}),&["id"]),
+ },
+ ToolDef{
+ name:"compose_audio",
+ description:"Écris et joue toi-même une partition multipiste. Une piste par partie. beats = durée totale en temps au tempo du projet. Chaque note est [début en temps depuis la zone, durée en temps, hauteur MIDI entière 0–127, intensité 0.01–1]. Pour un accord superpose les débuts. repeat_beats facultatif répète le motif. start facultatif en secondes absolues. Préécoute réversible.",
+ parameters:obj(json!({"beats":{"type":"number"},"start":{"type":"number"},"parts":{"type":"array","items":obj(json!({"name":{"type":"string"},"instrument":{"type":"string"},"params":{"type":"object"},"repeat_beats":{"type":"number"},"notes":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4}}}),&["name","instrument","notes"])}}),&["beats","parts"]),
+ },
+ ToolDef{
+ name:"import_generated_audio",
+ description:"Préécoute les fichiers audio existants issus de code ou d’un autre générateur, une piste par fichier, au début de la sélection ou à start en secondes. Fournis les chemins absolus locaux vérifiés. N’invente jamais de chemin.",
+ parameters:obj(json!({"paths":{"type":"array","items":{"type":"string"}},"start":{"type":"number"}}),&["paths"]),
+ },
+ ToolDef{
+ name:"suno_generate",
+ description:"Propose à Suno une création instrumentale. Écris toi-même une direction musicale complète et autonome. Pour reprendre des notes, guide=previous réutilise le dernier relevé MIDI du fil, selection relève les pistes choisies, none envoie seulement le texte. Le studio présente ta proposition et attend la validation des crédits avant de transmettre les données.",
+ parameters:obj(json!({"description":{"type":"string"},"guide":{"type":"string","enum":["none","previous","selection"]}}),&["description","guide"]),
+ },
+ ToolDef{
+ name:"suno_library",
+ description:"Affiche dans le chat le contrôle pour vérifier la connexion Suno ou consulter la bibliothèque. N’engage aucune génération.",
+ parameters:obj(json!({}),&[]),
+ },
+ ToolDef{
+ name: "audition",
+            description: "Prépare un essai privé et réversible sur le passage sélectionné. Pour entendre uniquement les nouvelles pistes de l’essai, utilise mode solo sans track. Pour réécouter avec le morceau, mode after. Pour comparer sans ajout, original. Ne change pas le solo du projet pour ces écoutes. Préfère ce geste pour la création, la correction du rythme (align), les effets locaux et les harmonies. L’utilisateur valide par Garder. Pour Suno utilise suno_generate.",
+            parameters: obj(json!({
+                "mode":{"type":"string","enum":["instrument","rack","align","follow","take","natural","tune","melody","clean","double","harmony","delay","space","match","trumpet","piano","bass","instrumental","suno","solo","original","after","discard"]},
+                "instrument":{"type":"string"},"params":{"type":"object"},"chain":{"type":"array","items":{"type":"object"}},"track":track,"id":{"type":"string"},"description":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"},"intensity":{"type":"number","minimum":0,"maximum":1}
+            }), &["mode"]),
+        },
+        ToolDef {
             name: "app_action",
             description: APP_ACTIONS,
             parameters: obj(json!({"action": {"type": "string"}}), &["action"]),
@@ -182,10 +248,11 @@ pub fn definitions() -> Vec<ToolDef> {
 
 /// Everything app_action can do (the tool's description).
 pub const APP_ACTIONS: &str = "Fait dans le logiciel tout ce que l'utilisateur pourrait faire à la main. Paramètre `action` plus ceux de l'action :\n\
-Transport : play ; pause ; stop (retour au début) ; seek {time: s} ; set_loop {start, end} ; clear_loop ; metronome {on} ; record {on?: bool, track?} (démarre/arrête une prise).\n\
+Création : audition {mode, track?, start?, end?, intensity?: 0..1, description?, id?} pour essayer sur le passage en secondes. Modes align (recaler), follow (suivre la prise guide), take (monter la prise id), natural, tune, melody, clean, double, delay, space, match (exemple sélectionné), trumpet, piano, bass (rejouer les notes chantées sur des pistes supplémentaires), instrumental (instru locale), suno (préparer la description, l’utilisateur déclenche la dépense), original, after, discard. Consulte get_app_state.creation. Explique que Garder valide l’essai. Ne prétends jamais avoir reçu du son si tu as uniquement les mesures.\n\
+Transport : play ; pause (sur place) ; stop (retour au point de départ de lecture) ; seek {time: s} ; set_loop {start, end} ; clear_loop ; metronome {on} ; record {on?: bool, track?} (démarre/arrête une prise).\n\
 Sélection et vue : select_track {track} ; select_clip {track, clip} ; show_master_chain {on} ; zoom {seconds: durée visible} ; scroll_to {time} ; editing {on} (personnalisation de l'interface) ; open_settings {tab: 0 apparence, 1 IA, 2 audio} ; window {state: maximize|minimize|fullscreen|restore}.\n\
 Édition rapide (clip = id, ou à défaut celui sous `at`) : new_track {kind: vocal|adlib|instrumental|audio, name?} ; split_clip {track, clip?, at: s} ; delete_clip {track, clip} ; duplicate_clip {track, clip?} ; copy_clip {track, clip?} puis paste {track?, at?} ; trim_clip {track, clip?, start?, end?} ; move_clip {track, clip?, start?, to_track?} ; set_fades {track, clip?, fade_in, fade_out} ; normalize_clip {track, clip?} ; mute_clip {track, clip?} ; duplicate_track {track} ; move_track {track, delta: -1|1} ; add_marker {time?, name?} ; zoom_to_fit. Un clip posé remplace ce qui était dessous.\n\
-Audio : list_audio_devices ; set_audio {input?: nom|\"system\"|\"none\", output?: nom|\"system\", buffer_frames?: 64|128|256|512|0, monitor_mode?: direct|low_latency|full, monitor_armed?: bool, latency_ms?} (rouvre les périphériques).\n\
+Audio : list_audio_devices ; set_audio {input?: nom|\"system\"|\"none\", output?: nom|\"system\", buffer_frames?: 64|128|256|512|0, monitor_mode?: direct|low_latency|full, monitor_armed?: bool, exclusive?: off|mic|both (Windows : micro, ou micro et casque, réservés à Awra Studio pendant qu'on chante — retour le plus court, mais les autres applis perdent le micro / le son ; libérés 3 s après), latency_ms?} (rouvre les périphériques).\n\
 Réglages : set_settings {user_name?, count_in?, try_upnp?, proactive?, sync_transport?}.\n\
 Apparence : set_appearance {theme?: system|light|dark, accent?: violet|bleu|turquoise|vert|orange|rose|rouge|#hex, blur?: bool, preset?: glass|clear|opaque, window?, header?, panels?, cards?, menus?, lanes?: 0..1 ou null pour auto}.\n\
 Fichiers : save {dir?} ; export {path?, format?: wav16|wav24|wav32} ; export_stems {dir?} ; import_audio {paths: [..], track?, at?} ; add_reference {path} ; list_files {dir?, audio_only?} ; new_project ; open_project {path} ; load_demo.\n\
@@ -455,7 +522,13 @@ pub fn parse_key(s: &str) -> Option<(u8, bool)> {
 }
 
 pub fn execute(name: &str, args: &Value, host: &mut dyn StudioHost) -> ToolOutcome {
-    match run(name, args, host) {
+    let diagnostic = matches!(name, "analyze_mix" | "analyze_track");
+    if diagnostic {
+        if let Err(e) = host.begin_analysis() { return ToolOutcome::err(e); }
+    }
+    let result = run(name, args, host);
+    if diagnostic { host.end_analysis(); }
+    match result {
         Ok(o) => o,
         Err(e) => ToolOutcome::err(e),
     }
@@ -473,6 +546,37 @@ fn run(name: &str, args: &Value, host: &mut dyn StudioHost) -> Result<ToolOutcom
         "get_project" => Ok(ToolOutcome::ok(project_json(&p).to_string())),
         "get_project_full" => Ok(ToolOutcome::ok(project_full_json(&p).to_string())),
         "get_app_state" => Ok(ToolOutcome::ok(host.app_state()?.to_string())),
+        "sound_library"|"save_sound"|"search_vst3"|"install_vst3"|"render_sources"|"read_melody"|"compose_audio"|"import_generated_audio"=>{
+ let mut action=args.clone();
+ if !action.is_object(){return Err("Paramètres musicaux invalides.".into())}
+ action["action"]=json!(name);
+ Ok(ToolOutcome::ok(host.app_action(&action)?.to_string()))
+ }
+ "suno_generate"|"suno_library"=>{
+ let mut action=args.clone();
+ if !action.is_object(){return Err("Paramètres Suno invalides.".into())}
+ action["action"]=json!("audition");
+ action["mode"]=json!(if name=="suno_generate"{"suno"}else{"library"});
+ if name=="suno_generate" && action["guide"].as_str().is_none(){return Err("Choisis un guide MIDI ou none.".into())}
+ Ok(ToolOutcome::ok(host.app_action(&action)?.to_string()))
+ }
+ "audition" => {
+            let mut action=args.clone();
+            if !action.is_object(){return Err("Paramètres d’essai invalides.".into());}
+            action["action"]=json!("audition");
+            Ok(ToolOutcome::ok(host.app_action(&action)?.to_string()))
+        }
+        "pitch_editor" | "studio_controls" => {
+            if !args.is_object(){return Err("Objet JSON attendu".into())}
+            let mut request=args.clone();
+            request["action"]=json!(name);
+            let result=host.app_action(&request)?;
+            let mut out=ToolOutcome::ok(result.to_string());
+            if let Some(id)=result["committed"].as_str().and_then(|v|v.parse().ok()){
+                out.committed.push((id,"Courbe de justesse".into()));
+            }
+            Ok(out)
+        }
         "app_action" => {
             let r = host.app_action(args)?;
             Ok(ToolOutcome::ok(r.to_string()))
@@ -513,15 +617,19 @@ fn run(name: &str, args: &Value, host: &mut dyn StudioHost) -> Result<ToolOutcom
         "analyze_mix" => {
             let a = host.analyze_mix()?;
             let mut per = Vec::new();
+            let mut skipped = Vec::new();
+            let solo = p.tracks.iter().any(|t| t.solo);
             for t in &p.tracks {
                 if t.clips.is_empty() {
+                    skipped.push(json!({"track": t.name, "reason": "piste vide"}));
                     continue;
                 }
-                if let Ok(ta) = host.analyze_track(t.id, true) {
-                    per.push(json!({"track": t.name, "kind": t.kind, "lufs_at_0db": ta.loudness_lufs, "fader_db": t.volume_db}));
+                match host.analyze_track(t.id, true) {
+                    Ok(ta) => per.push(json!({"track": t.name, "kind": t.kind, "lufs_at_0db": ta.loudness_lufs, "fader_db": t.volume_db, "in_mix": !t.mute && (!solo || t.solo), "solo": t.solo, "mute": t.mute})),
+                    Err(reason) => skipped.push(json!({"track": t.name,"reason":reason})),
                 }
             }
-            Ok(ToolOutcome::ok(json!({"mix": a, "diagnostic": studio_analysis::describe(&a), "tracks": per}).to_string()))
+            Ok(ToolOutcome::ok(json!({"mix": a, "diagnostic": studio_analysis::describe(&a), "tracks": per, "skipped":skipped, "audio_sent":false}).to_string()))
         }
         "analyze_reference" => {
             let r = match s(args, "reference") {
@@ -904,8 +1012,9 @@ fn run(name: &str, args: &Value, host: &mut dyn StudioHost) -> Result<ToolOutcom
                 .into_iter()
                 .find(|x| x.name.to_lowercase().contains(&q))
                 .ok_or_else(|| format!("aucun plugin « {q} » installé"))?;
+            if pl.category=="instrument"{return Err("Utilise audition mode instrument ou compose_audio pour ce VST3.".into())}
             let kind = EffectKind::Plugin { format: pl.format, path: pl.path.clone(), plugin_id: pl.id.clone(), name: pl.name.clone() };
-            let slot = EffectSlot { id: new_id(), kind, enabled: true, params: Default::default(), plugin_state: None, added_by: Actor::Ai };
+            let slot = EffectSlot { pitch_lanes: vec![], pitch_curve: vec![], id: new_id(), kind, enabled: true, params: Default::default(), plugin_state: None, added_by: Actor::Ai };
             let len = chain(&p, t).map(|c| c.len()).unwrap_or(0);
             let fmt = if pl.format == PluginFormat::Clap { "CLAP" } else { "VST3" };
             commit(host, &mut out, &format!("{} ({fmt}) sur « {} »", pl.name, target_name(&p, t)), vec![Op::AddEffect { target: t, slot, index: len }])?;
