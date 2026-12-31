@@ -467,6 +467,8 @@ impl Studio {
             self.discard_preview();
         }
         let t = self.doc.project.track(id).context("Piste absente")?;
+        ensure!(t.clips.iter().any(|c| !c.muted && c.start<span.1 && c.end()>span.0),
+            "Aucune prise sur ce passage. Enregistre ou importe une voix.");
         if self
             .pitch_editor()
             .is_some_and(|e| e.id == id && e.span == span)
@@ -527,8 +529,8 @@ impl Studio {
                 span,
                 strength: effect
                     .as_ref()
-                    .filter(|e| e.pitch_curve.is_empty())
-                    .map_or(if effect.is_some() { 1. } else { 0.8 }, |e| {
+                    .filter(|e| e.pitch_curve.is_empty() && e.param("amount")>0.)
+                    .map_or(if effect.as_ref().is_some_and(|e|!e.pitch_curve.is_empty()) { 1. } else { 0.8 }, |e| {
                         e.param("amount")
                     }),
                 speed_ms: speed,

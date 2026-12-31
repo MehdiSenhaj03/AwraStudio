@@ -8,6 +8,12 @@ impl Studio {
         let punch = p.loop_region.map_or(self.rec_start, |r| r.0);
         for t in &mut p.tracks {
             if t.id == track {
+                // The live microphone must never inherit the old take's automation.
+                // This copy is for monitoring only. Preserve the normal effects.
+                for fx in &mut t.effects {
+                    fx.pitch_curve.clear();
+                    fx.pitch_lanes.clear();
+                }
                 t.clips.retain_mut(|clip| {
                     clip.length = clip.length.min(punch - clip.start);
                     clip.length > 0.

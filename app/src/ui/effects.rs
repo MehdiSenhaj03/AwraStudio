@@ -128,9 +128,7 @@ impl EffectsPanel {
         let top = awra::Box::new(Orientation::Horizontal, 8);
         let title = label("", Typography::Title3);
         title.set_hexpand(true);
-        let target_switch = awra::SegmentedControl::new();
-        target_switch.append("Piste");
-        target_switch.append("Master");
+        let target_switch = super::segmented(&["Piste", "Master"]);
         top.append(&title);
         top.append(&target_switch);
         root.append(&top);
@@ -254,22 +252,28 @@ impl EffectsPanel {
         self.pan.set_visible(kind.is_some());
         self.pan_label.set_visible(kind.is_some());
 
-        // quick AI actions
-        let quick: Vec<(&str, String)> = match kind {
-            Some(TrackKind::Instrumental) => vec![("Faire de la place aux voix", format!("rends l'instru {name} moins envahissant : baisse-le de 3 dB"))],
-            Some(_) => vec![
-                ("Propre", format!("rends {name} plus propre")),
-                ("Mélodique", format!("rendu mélodique sur {name}")),
-                ("Autotune", format!("autotune bien calibré sur {name}")),
-                ("Agressive", format!("rendu agressif sur {name}")),
-            ],
-            None => vec![("Mastering auto", "fais-moi un mastering propre".into()), ("Fort (club)", "mastering fort".into())],
+        // the engineer's ready-made chains
+        let chains: &[(&str, &str)] = match kind {
+            Some(TrackKind::Instrumental) => &[("Faire de la place aux voix", "")],
+            Some(_) => &[("Propre", "clean"), ("Mélodique", "melodic"), ("Autotune", "autotune"), ("Agressive", "aggressive")],
+            None => &[("Mastering auto", "streaming"), ("Fort (club)", "loud")],
         };
-        for (lbl, req) in quick {
+        for (lbl, style) in chains.iter().copied() {
             let b = button(lbl, Some("awra-studio-ai-symbolic"), ButtonAppearance::Secondary);
-            b.set_tooltip_text(Some("Chaîne préparée par l'ingénieur IA (annulable)"));
+            b.set_tooltip_text(Some("Chaîne préparée d'après les mesures de la piste (annulable)"));
             let c = self.s.clone();
-            b.connect_clicked(move |_| c.borrow_mut().ask_ai(&req));
+            b.connect_clicked(move |_| {
+                let mut st = c.borrow_mut();
+                let id = match target {
+                    Target::Track(id) => id.to_string(),
+                    Target::Master => return st.engineer_tool("Mastering en cours…", "master", serde_json::json!({"style": style}), "Mastering prêt (annulable)."),
+                };
+                if style.is_empty() {
+                    let v = st.selected.and_then(|id| st.doc.project.track(id)).map_or(0., |t| t.volume_db) - 3.;
+                    return st.engineer_tool("Je baisse l'instru…", "set_track", serde_json::json!({"track": id, "volume_db": v}), "Instru baissée de 3 dB.");
+                }
+                st.engineer_tool("Je prépare la chaîne…", "build_vocal_chain", serde_json::json!({"track": id, "style": style}), "Chaîne prête : ajuste-la ici, ou annule.");
+            });
             self.quick.append(&b);
         }
 
@@ -277,7 +281,7 @@ impl EffectsPanel {
         if ch.is_empty() {
             let l = label(
                 if kind.is_some() {
-                    "Aucun effet. Choisis une chaîne ci-dessus, demande à l'IA, ou ajoute un effet."
+                    "Aucun effet. Choisis une chaîne ci-dessus ou ajoute un effet."
                 } else {
                     "Aucun traitement sur le master. « Mastering auto » prépare un son prêt à sortir."
                 },
@@ -446,7 +450,7 @@ impl EffectsPanel {
                 let key = (sid, pid.clone());
                 match p.unit {
                     Unit::Choice => {
-                        let dd = awra::Dropdown::from_strings(p.choices);
+                        let dd = crate::ui::dropdown(p.choices);
                         dd.set_selected(v.round() as u32);
                         dd.set_hexpand(true);
                         let c = self.s.clone();

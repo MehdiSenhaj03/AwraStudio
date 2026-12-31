@@ -3,12 +3,6 @@ use crate::create::{pitch::Editor, Page};
 use anyhow::{bail, ensure, Context, Result};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-fn allowed(s: &Studio, id: Id, span: (f64, f64)) -> bool {
-    s.dialogue.scope.as_ref().is_none_or(|sc| {
-        (sc.ids.is_empty() || sc.ids.contains(&id))
-            && sc.range.is_none_or(|(a, b)| span.0 >= a && span.1 <= b)
-    })
-}
 fn version(ed: &Editor) -> String {
     let mut h = DefaultHasher::new();
     ed.id.hash(&mut h);
@@ -22,10 +16,10 @@ pub fn summary(s: &Studio) -> Value {
         .create
         .pitch_drafts
         .iter()
-        .filter(|e| allowed(s, e.id, e.span) && s.pitch_compatible(e))
+        .filter(|e| s.pitch_compatible(e))
         .map(|e| json!([e.id.to_string(), e.span]))
         .collect::<Vec<_>>();
-    let current=s.pitch_editor().filter(|e|allowed(s,e.id,e.span)).map(|e|json!({
+    let current=s.pitch_editor().map(|e|json!({
  "track":e.id.to_string(),"span":e.span,"version":version(e),"view":e.view,"loop":e.range,"solo":e.solo,"bypass":e.bypass,"tab":if e.target_mode{"targets"}else if e.notes_mode{"blocks"}else{"intensity"},
  "strength":e.lane.strength,"speed_ms":e.lane.speed_ms,"targets":e.lane.targets.len(),"keys":e.lane.keys.len(),"regions":e.regions.len(),"sections":e.lane.sections.len(),"undo":e.can_step(false),"redo":e.can_step(true)
  }));
@@ -220,13 +214,8 @@ pub fn run(s: &mut Studio, v: &Value) -> Result<Value> {
         let span = if v.get("start").is_some() || v.get("end").is_some() {
             interval(v, (0., s.doc.project.duration()))?
         } else {
-            s.dialogue
-                .scope
-                .as_ref()
-                .and_then(|sc| sc.range)
-                .unwrap_or_else(|| s.span())
+            s.work_scope().range.unwrap_or_else(|| s.span())
         };
-        ensure!(allowed(s, id, span), "Piste ou passage hors sélection");
         s.open_pitch_for(id, span)?;
         s.create.page = Page::Voice;
         s.create.voice_tab = 4;
@@ -234,10 +223,6 @@ pub fn run(s: &mut Studio, v: &Value) -> Result<Value> {
         return Ok(json!({"requested":[id.to_string(),span],"state":summary(s)}));
     }
     let ed = s.pitch_editor().context("Ouvre la voix avec open")?;
-    ensure!(
-        allowed(s, ed.id, ed.span),
-        "Brouillon hors sélection, ouvre le passage sélectionné"
-    );
     if cmd == "read" {
         let offset = v["offset"].as_u64().unwrap_or(0) as usize;
         let mut result = summary(s);

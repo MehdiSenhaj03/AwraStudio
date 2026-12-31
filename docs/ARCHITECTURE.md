@@ -9,7 +9,7 @@ AwraStudio/
     studio-dsp       buffers, décodage, effets, autotune, débruiteur, loudness, graphe de mix
     studio-analysis  analyses (loudness, spectre, justesse, tonalité, tempo, RT60), références
     studio-engine    moteur temps réel (cpal) : lecture, monitoring, enregistrement
-    studio-ai        ingénieur IA : outils, savoir-faire, ingénieur local, fournisseurs LLM
+    studio-ai        outils offerts aux agents IA, savoir-faire du son
     studio-collab    sessions P2P : hôte/invités, chiffrement, ordre, fichiers, transport
     studio-plugins   hébergement CLAP et VST3
   app/               l'application Awra (interface, orchestration)
@@ -51,30 +51,35 @@ vers la correction à la vitesse choisie (1 ms = effet robotique, 250 ms =
 correction naturelle) et pilote un pitch-shifter à deux têtes de lecture
 en fondu complémentaire.
 
-## L'ingénieur IA
+## Les agents IA
 
-`studio-ai::host::StudioHost` est ce que l'application offre à l'agent :
-lire le projet, analyser (pistes brutes ou traitées, mix, références),
-mesurer la loudness d'une variante du projet, appliquer une transaction,
-changer l'interface, lister les plugins, annuler.
+Aucun modèle dans l'application : elle ouvre une porte, l'IA vient de
+l'extérieur ([AGENTS.md](AGENTS.md)).
 
-- `tools.rs` : 22 outils décrits en JSON Schema (fonction calling) et leur
-  exécution. Les outils de haut niveau (`build_vocal_chain`, `balance_mix`,
-  `master`, `match_reference`, `finish_song`, `create_variants`)
-  encapsulent le savoir-faire de `engineer.rs` (chaînes selon l'analyse et
-  le style, équilibre par loudness, mastering calibré par mesures
-  successives).
-- `local.rs` : l'ingénieur hors ligne qui comprend les demandes courantes
-  (FR/EN) et appelle les mêmes outils.
-- `agent.rs` : la boucle avec les modèles — API Anthropic Messages, API
-  OpenAI Chat Completions (et serveurs compatibles), ponts vers les outils
-  officiels liés à l'abonnement de l'utilisateur (Codex CLI pour « Sign in
-  with ChatGPT », Claude Code) par un protocole JSON.
+- `studio-ai::tools` décrit les outils en JSON Schema et les exécute contre
+  `StudioHost`, ce que l'application offre : lire le projet, analyser,
+  mesurer, appliquer une transaction, changer l'interface. Les outils de haut
+  niveau (`build_vocal_chain`, `balance_mix`, `master`…) encapsulent le
+  savoir-faire de `engineer.rs`. Les boutons de l'interface appellent les
+  mêmes (`Studio::run_engineer`).
+- `app/src/control/` : `server.rs` écoute sur 127.0.0.1 (jeton, refus des
+  pages web), `mcp.rs` parle MCP, `cli.rs` fait `awra-studio ctl` et
+  `awra-studio mcp`, qui passent tous deux par le serveur.
+- `aihost::ProxyHost` tourne sur le fil de l'appel. Il envoie ses `Request` au
+  fil de l'interface, servies par `Studio::pump_agents`, et fait lui-même
+  rendus et analyses à partir d'instantanés.
+- `appctl.rs` : l'état complet et les actions par leur nom.
+- `ui/remote.rs` : l'interface à la main. Il lit les widgets affichés et
+  rejoue des évènements par les points d'entrée d'Awra (`BK_press`,
+  `BK_key`…). Un geste se joue d'un bloc, sinon la vraie souris (ou Windows
+  signalant son départ) s'y mêle. Les listes et onglets passent par
+  `ui::dropdown` et `ui::segmented`, qui gardent leurs choix lisibles ; les
+  sélecteurs de fichiers par `ui::files::pick`, auxquels un agent répond.
 
-Dans l'application, l'agent tourne sur un thread de travail ;
-`aihost::ProxyHost` envoie ses demandes au thread de l'interface
-(instantanés, commits, interface) et fait les rendus / analyses lui-même à
-partir d'instantanés.
+Ajouter une fonction : un `Op` si elle touche le morceau, une action dans
+`appctl.rs` et `APP_ACTIONS` si elle mérite un nom. Un simple widget est déjà
+pilotable. `awra-studio --demo --check-controls --screenshot x.png` joue une
+journée d'agent sans écran : panneaux, menus, dialogue, clavier, glissements.
 
 ## La collaboration
 
@@ -104,12 +109,12 @@ L'application est construite avec Awra. Ce dont elle avait besoin et qui
 sert à d'autres applications est entré dans le framework :
 
 - `awra::Dock` : un espace de travail de panneaux décrit par un arbre
-  sérialisable (`h(0.7,timeline,v(0.5,lyrics,assistant))`), modifiable par
+  sérialisable (`h(0.7,timeline,v(0.5,lyrics,effects))`), modifiable par
   le code (et donc par l'IA) ou à la main en mode édition ;
 - `awra::LevelMeter` : vumètre stéréo avec maintien de crête ;
 - `Canvas::text` / `Canvas::text_width` (et `awra_canvas_text_width` en C).
 
-Le reste (timeline, cartes d'effets, assistant…) est propre au studio.
+Le reste (timeline, cartes d'effets…) est propre au studio.
 Chaque panneau implémente `ui::Panel` (`widget`, `refresh`, `tick`) ; un
 minuteur à ~30 Hz fait avancer le studio (`Studio::tick`) puis rafraîchit
 ce qui a changé.

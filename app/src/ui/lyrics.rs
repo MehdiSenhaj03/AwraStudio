@@ -48,7 +48,7 @@ impl LyricsPanel {
         let t = label("Paroles", Typography::Title3);
         t.set_hexpand(true);
         top.append(&t);
-        let dd = awra::Dropdown::from_strings(&TITLES);
+        let dd = crate::ui::dropdown(&TITLES);
         dd.set_selected(1);
         let add = button("Section", Some("list-add-symbolic"), ButtonAppearance::Secondary);
         top.append(&dd);

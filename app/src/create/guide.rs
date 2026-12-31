@@ -90,40 +90,30 @@ impl Guide {
     }
 }
 impl Studio {
-    pub fn plan_suno(
-        &mut self,
-        description: String,
-        source: &str,
-        scope: chat::Scope,
-    ) -> Result<()> {
-        ensure!(scope.route != 1, "Suno est désactivé pour cette demande.");
+    /// Prepares a Suno proposal; nothing is sent before `send_suno(None)`.
+    pub fn plan_suno(&mut self, description: String, source: &str, scope: workspace::Scope) -> Result<()> {
         ensure!(
             !description.trim().is_empty(),
             "Rédige une description musicale pour Suno."
         );
         ensure!(self.create.job.is_none(), "Un calcul est en cours.");
-        let previous = self.dialogue.current().melody.clone();
         match source {
             "previous" => {
-                let guide = previous
+                let guide = self.work.melody.clone()
                     .context("Aucun relevé précédent. Choisis selection pour relever les voix.")?;
-                if let Some((a, z)) = scope.range {
-                    ensure!(guide.range.0>=a-0.001&&guide.range.1<=z+0.001,"Le relevé précédent est hors de la zone active. Sélectionne à nouveau le passage.");
-                }
                 self.prepare_suno(description)?;
-                let t = self.dialogue.current_mut();
-                t.range = Some(guide.range);
-                t.attachment = Some(guide);
+                self.work.range = Some(guide.range);
+                self.work.attachment = Some(guide);
             }
             "selection" => {
-                let saved = self.dialogue.scope.replace(scope);
-                let result = self.transcribe_chat("guide", Some(description));
-                self.dialogue.scope = saved;
+                let saved = self.work.scope.replace(scope);
+                let result = self.transcribe("guide", Some(description));
+                self.work.scope = saved;
                 result?;
             }
             "none" => {
                 self.prepare_suno(description)?;
-                self.dialogue.current_mut().range = scope.range;
+                self.work.range = scope.range;
             }
             _ => bail!("Source MIDI inconnue."),
         }

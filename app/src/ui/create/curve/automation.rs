@@ -478,7 +478,7 @@ pub(super) fn show(c: &Col, s: &S, e: &Editor, slot: &RefCell<Option<awra::Drawi
                 PitchShape::Hold,
                 PitchShape::Bezier(k.value, next.value),
             ];
-            let d = awra::Dropdown::from_strings(&[
+            let d = crate::ui::dropdown(&[
                 "Linéaire",
                 "Lisse",
                 "Accélération",

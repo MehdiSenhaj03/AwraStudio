@@ -3,11 +3,11 @@
 
 pub mod appearance;
 pub mod audio;
-pub mod assistant;
+pub mod agent;
 pub mod browser;
 pub mod create;
-mod controls;
 pub mod effects;
+pub mod files;
 pub mod header;
 pub mod history;
 pub mod icons;
@@ -15,6 +15,7 @@ pub mod lyrics;
 pub mod master;
 pub mod mixer;
 pub mod plugins;
+pub mod remote;
 pub mod session;
 pub mod settings_dialog;
 pub mod timeline;
@@ -74,32 +75,31 @@ pub fn appear(child: &impl IsWidget, kind: awra::RevealerTransitionType) -> awra
     r
 }
 
-/// Scrolls to the end smoothly.
-pub fn scroll_to_end(sw: &awra::ScrolledWindow) {
-    let sw = sw.clone();
-    let (mut steps, mut settled) = (0, 0);
-    awra::glib::timeout_add_local(Duration::from_millis(16), move || {
-        let adj = sw.vadjustment();
-        let (v, upper, page) = (adj.value(), adj.upper(), adj.page_size());
-        let target = (upper - page).max(0.0);
-        let next = v + (target - v) * 0.3;
-        sw.set_vvalue(if (target - next).abs() < 1.0 { target } else { next });
-        steps += 1;
-        // keep following while what was added unfolds (its height grows)
-        settled = if (target - next).abs() < 1.0 { settled + 1 } else { 0 };
-        if settled > 20 || steps > 120 {
-            awra::glib::ControlFlow::Break
-        } else {
-            awra::glib::ControlFlow::Continue
-        }
-    });
-}
-
 pub fn label(text: &str, t: awra::Typography) -> awra::Label {
     let l = awra::Label::new(Some(text));
     l.set_typography(t);
     l.set_xalign(0.0);
     l
+}
+
+/// The choices of a list or of tabs, kept where an agent can read them.
+pub fn choices(w: &Widget) -> Option<Vec<String>> {
+    w.rust_data::<Vec<String>>("studio-options").map(|v| v.to_vec())
+}
+
+pub fn dropdown(items: &[&str]) -> awra::Dropdown {
+    let d = awra::Dropdown::from_strings(items);
+    wd(&d).set_rust_data("studio-options", items.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    d
+}
+
+pub fn segmented(items: &[&str]) -> awra::SegmentedControl {
+    let t = awra::SegmentedControl::new();
+    for i in items {
+        t.append(i);
+    }
+    wd(&t).set_rust_data("studio-options", items.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    t
 }
 
 pub fn button(text: &str, icon: Option<&str>, appearance: awra::ButtonAppearance) -> awra::Button {
@@ -187,14 +187,14 @@ pub fn fmt_time(t: f64) -> String {
 }
 
 pub const PRESETS: [(&str, &str, &str); 8] = [
-    ("create", "Créer · chat à droite", "h(0.685,v(0.420,timeline,create),t(0,assistant,lyrics))"),
-    ("default", "Par défaut", "h(0.735,v(0.640,timeline,effects),t(0,assistant,lyrics))"),
-    ("recording", "Enregistrement voix", "h(0.700,v(0.600,timeline,effects),v(0.560,lyrics,assistant))"),
-    ("writing", "Écriture", "h(0.520,lyrics,v(0.450,timeline,assistant))"),
-    ("mixing", "Mixage", "h(0.760,v(0.520,timeline,h(0.580,mixer,effects)),t(0,master,assistant))"),
-    ("minimal", "Minimal", "h(0.760,v(0.700,timeline,effects),assistant)"),
-    ("compact", "Créer · chat en bas", "v(0.420,timeline,h(0.685,create,t(0,assistant,lyrics)))"),
-    ("session", "À plusieurs", "h(0.720,v(0.640,timeline,effects),t(0,session,lyrics,assistant))"),
+    ("create", "Créer", "v(0.420,timeline,create)"),
+    ("default", "Par défaut", "h(0.735,v(0.640,timeline,effects),lyrics)"),
+    ("recording", "Enregistrement voix", "h(0.700,v(0.600,timeline,effects),lyrics)"),
+    ("writing", "Écriture", "h(0.520,lyrics,timeline)"),
+    ("mixing", "Mixage", "h(0.760,v(0.520,timeline,h(0.580,mixer,effects)),master)"),
+    ("minimal", "Minimal", "v(0.700,timeline,effects)"),
+    ("compact", "Créer et paroles", "v(0.420,timeline,h(0.685,create,lyrics))"),
+    ("session", "À plusieurs", "h(0.720,v(0.640,timeline,effects),t(0,session,lyrics))"),
 ];
 
 pub fn new_project(s: &S) {
@@ -226,7 +226,6 @@ pub struct Ui {
     pub dock: Dock,
     pub toasts: awra::ToastOverlay,
     panels: Vec<Rc<dyn Panel>>,
-    panel_names: Vec<String>,
     header: Rc<header::HeaderUi>,
     timeline: Rc<timeline::TimelinePanel>,
     effects: Rc<effects::EffectsPanel>,
@@ -250,7 +249,7 @@ impl Ui {
             ("create", "Créer", create::CreatePanel::new(s,&window)),
             ("timeline", "Timeline", timeline.clone()),
             ("effects", "Effets", effects.clone()),
-            ("assistant", "Ingénieur IA", assistant::AssistantPanel::new(s, &window)),
+            ("agent", "Agent IA", agent::AgentPanel::new(s)),
             ("lyrics", "Paroles", lyrics::LyricsPanel::new(s)),
             ("mixer", "Mixage", mixer::MixerPanel::new(s)),
             ("master", "Mastering & export", master::MasterPanel::new(s, &window)),
@@ -271,12 +270,13 @@ impl Ui {
         let layout = {
             let st=s.borrow();
             let saved=st.settings.layout.trim();
-            if saved.is_empty() || saved=="create" || (!st.settings.chat_layout_migrated && saved==PRESETS[6].2) {
-                preset("create").unwrap()
-            }else{DockNode::parse(saved).filter(|_|saved!="create").or_else(|| preset("create")).unwrap()}
+            // the former assistant's panel leaves its place to the others
+            DockNode::parse(saved).filter(|_| saved != "create")
+                .and_then(|l| if l.contains("assistant") { l.without("assistant") } else { Some(l) })
+                .or_else(|| preset("create")).unwrap()
         };
         dock.set_layout(layout);
-        {let mut st=s.borrow_mut();st.settings.chat_layout_migrated=true;if let Some(l)=dock.layout(){st.settings.layout=l.to_text();}}
+        {let mut st=s.borrow_mut();if let Some(l)=dock.layout(){st.settings.layout=l.to_text();}}
         {
             let s = s.clone();
             dock.connect_changed(move |d| {
@@ -291,7 +291,6 @@ impl Ui {
             window: window.clone(),
             dock,
             toasts,
-            panel_names: panels.iter().map(|p|p.0.to_string()).collect(),
             panels: panels.into_iter().map(|p| p.2).collect(),
             header: ui_header,
             timeline,
@@ -351,7 +350,8 @@ impl Ui {
                         return awra::glib::Propagation::Stop;
                     }
                 }
-                st.save_threads();st.settings.save();
+                st.settings.save();
+                st.agent = None;
                 awra::glib::Propagation::Proceed
             });
         }
@@ -473,6 +473,7 @@ impl Ui {
                 crate::studio::UiAction::Demo => load_demo(s),
                 crate::studio::UiAction::OpenSettings(tab) => settings_dialog::open_tab(s, &self.window, tab),
                 crate::studio::UiAction::Editing(on) => self.dock.set_editing(on),
+                crate::studio::UiAction::AgentAccess(on) => s.borrow_mut().set_agent_access(on),
                 crate::studio::UiAction::ApplyAppearance => {
                     let a = s.borrow().settings.appearance.clone();
                     appearance::apply(&a);
@@ -480,6 +481,7 @@ impl Ui {
                 crate::studio::UiAction::Window(w) => match w.as_str() {
                     "minimize" => self.window.minimize(),
                     "fullscreen" => self.window.fullscreen(),
+                    "close" => self.window.close(),
                     "restore" => {
                         self.window.unfullscreen();
                         self.window.unmaximize();
@@ -491,11 +493,18 @@ impl Ui {
         for cmd in layout {
             self.apply_layout(s, cmd);
         }
+        // the empty song's single page gives way once there is something in it
         if self.dock.layout().is_some_and(|l|l.to_text()=="create") && !s.borrow().doc.project.tracks.is_empty(){
             self.dock.set_layout(preset("create").unwrap());
         }
         for t in toasts {
             self.toasts.show_message(&t, 3500);
+            if let Ok(mut st) = s.try_borrow_mut() {
+                st.messages.push_back(t);
+                if st.messages.len() > 12 {
+                    st.messages.pop_front();
+                }
+            }
         }
         let Ok(st) = s.try_borrow() else { return };
         if st.ui_revision != self.seen_revision.get() || st.doc.revision != self.seen_doc_revision.get() {
@@ -510,7 +519,7 @@ impl Ui {
         drop(st);
         // The widget handlers borrow Studio themselves. Only dispatch after refresh.
         for (request, reply) in controls {
-            let _ = reply.send(self.controls(s,&request).map_err(|e|e.to_string()));
+            let _ = reply.send(self.remote(s, &request).map_err(|e| e.to_string()));
         }
     }
 
@@ -538,6 +547,10 @@ impl Ui {
     pub fn apply_layout(&self, s: &S, cmd: LayoutCommand) {
         let d = &self.dock;
         match cmd {
+            LayoutCommand::Set { layout } => match DockNode::parse(&layout) {
+                Some(l) => d.set_layout(l),
+                None => s.borrow_mut().toasts.push(format!("Disposition illisible : {layout}")),
+            },
             LayoutCommand::Show { panel } => d.show(&panel),
             LayoutCommand::Hide { panel } => d.hide(&panel),
             LayoutCommand::Move { panel, area } => d.move_panel(&panel, DockArea::parse(&area).unwrap_or(DockArea::Right)),

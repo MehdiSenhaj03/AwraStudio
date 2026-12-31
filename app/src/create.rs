@@ -1,6 +1,6 @@
 //! Creative actions share a single, private audition. Only Keep commits to the
 //! document (and therefore the collaborative session).
-use crate::studio::{AiEntry, Studio};
+use crate::studio::Studio;
 use anyhow::{bail, ensure, Context, Result};
 use crossbeam_channel::Receiver;
 use std::path::PathBuf;
@@ -43,7 +43,7 @@ pub struct Preview {
     pub span: (f64, f64),
 }
 pub enum Output {
-    MixReview(String, String),
+    MixReview(String),
     Pitch(pitch::Editor),
     SunoListen(String, bool, AudioBuffer),
     Performance(guide::Guide, Vec<(String, AudioBuffer, usize)>),
@@ -73,7 +73,8 @@ pub struct Job {
     revision: u64,
     pub(crate) selection: (Option<Id>, (f64, f64)),
     pub label: String,
-    pub chat: Option<&'static str>,
+    /// What comes back is laid beside the song, at the work's passage.
+    pub layered: bool,
     rx: Receiver<Result<Output>>,
 }
 pub struct RackTrial {
@@ -238,17 +239,17 @@ pub(crate) fn raw(
     graph::render_range(&q, assets, None, span.0, span.1)
 }
 
-mod assistant;
 mod audition;
-pub mod chat;
 mod compose;
 mod finish;
+mod gpt;
 pub mod guide;
 mod listen;
 mod music;
 pub mod pitch;
 mod takes;
 mod vocals;
+pub mod workspace;
 
 impl Studio {
     pub fn change_page(&mut self, page: Page) {
@@ -292,7 +293,7 @@ impl Studio {
             preview: self.create.preview.as_ref().map(|p| p.tx.id),
             levels: self.trial_levels(),
             label: label.into(),
-            chat: None,
+            layered: false,
             revision: self.doc.revision,
             selection: (self.selected, self.span()),
             rx,
@@ -343,15 +344,14 @@ impl Studio {
             || j.reference != (self.create.ref_id, self.create.ref_view)
             || j.preview != self.create.preview.as_ref().map(|p| p.tx.id)
             || j.levels != self.trial_levels();
-        let chat = j.chat;
+        let layered = j.layered;
         self.create.job = None;
         self.ui_revision += 1;
-        let mut ok = false;
         self.run_create(|s| {
-            let output = match (chat, res?) {
-                (Some("Suno"), Output::Audio(tracks, _)) => {
-                    let span = s.dialogue.current().range;
-                    s.dialogue.current_mut().library = false;
+            let output = match (layered, res?) {
+                (true, Output::Audio(tracks, _)) => {
+                    let span = s.work.range;
+                    s.cancel_suno();
                     Output::Layers(
                         span.map_or(0., |r| r.0),
                         tracks
@@ -367,57 +367,16 @@ impl Studio {
                             .collect(),
                     )
                 }
-                (Some("Suno"), output) => {
-                    let t = s.dialogue.current_mut();
-                    match &output {
-                        Output::Suggestions(v, cursor) => {
-                            t.prompt = None;
-                            t.results = v.clone();
-                            t.cursor = cursor.clone();
-                        }
-                        Output::Credit(id) => t.credit = Some(id.clone()),
-                        Output::Message(_) => {
-                            t.prompt = None;
-                            t.results.clear();
-                        }
-                        _ => {}
+                (true, output) => {
+                    if matches!(output, Output::Suggestions(..) | Output::Message(_)) {
+                        s.cancel_suno();
                     }
                     output
                 }
                 (_, output) => output,
             };
-            s.complete_creation(output, stale)?;
-            ok = true;
-            Ok(())
+            s.complete_creation(output, stale)
         });
-        if let Some(source) = chat {
-            self.ai_report = if source == "Écoute Suno" {
-                self.create.status.clone()
-            } else if source == "Guide" && ok {
-                "Suno · confirmation attendue".into()
-            } else if !ok {
-                format!("Échec · {source}")
-            } else if source == "GPT mix" {
-                "Terminé · GPT a analysé l’extrait du mix".into()
-            } else if self.create.preview.is_some() {
-                format!("Essai prêt · {source} · Écoute avant d’appliquer")
-            } else {
-                format!("Terminé · {source}")
-            };
-            if !ok || source == "Local" || source == "Suno" || source == "Studio" {
-                self.ai_history.push(studio_ai::ChatMessage {
-                    role: "assistant".into(),
-                    text: self.create.status.clone(),
-                });
-                self.ai_entries.push(AiEntry {
-                    user: false,
-                    text: self.create.status.clone(),
-                    actions: vec![],
-                    undone: vec![],
-                    note: Some(self.ai_report.clone()),
-                });
-            }
-        }
     }
 
     fn complete_creation(&mut self, output: Output, stale: bool) -> Result<()> {
@@ -426,23 +385,8 @@ impl Studio {
             bail!("Le montage a changé. Relance l’essai sur la version actuelle.")
         }
         match output {
-            Output::MixReview(prompt, text) => {
-                s.ai_history.push(studio_ai::ChatMessage {
-                    role: "user".into(),
-                    text: prompt,
-                });
-                s.ai_history.push(studio_ai::ChatMessage {
-                    role: "assistant".into(),
-                    text: format!("Diagnostic GPT audio du mix : {text}"),
-                });
-                s.ai_entries.push(AiEntry {
-                    user: false,
-                    text,
-                    actions: vec![],
-                    undone: vec![],
-                    note: Some("GPT audio · Analyse du mix · Aucune modification".into()),
-                });
-                s.note("Analyse du mix disponible dans le chat.");
+            Output::MixReview(text) => {
+                s.note(format!("Écoute du mix par GPT · {text}"));
             }
             Output::SunoListen(id, mix, b) => {
                 s.cache_sample(id.clone(), b);
@@ -591,13 +535,6 @@ impl Studio {
                         target.0, target.1
                     ));
                 }
-                s.ai_entries.push(AiEntry {
-                    user: false,
-                    text: text.clone(),
-                    actions: vec![],
-                    undone: vec![],
-                    note: None,
-                });
                 if !action.is_empty() {
                     if let Some(m) = intensity {
                         s.create.intensity = m;
@@ -626,14 +563,13 @@ impl Studio {
             }
             Output::Performance(guide, tracks) => {
                 s.preview_layers(guide.range.0, tracks)?;
-                s.dialogue.current_mut().melody = Some(guide);
+                s.work.melody = Some(guide);
             }
             Output::SunoBrief(guide, description) => {
-                let t = s.dialogue.current_mut();
-                t.range = Some(guide.range);
-                t.melody = Some(guide.clone());
-                t.attachment = Some(guide);
-                t.prompt = Some(description);
+                s.prepare_suno(description)?;
+                s.work.range = Some(guide.range);
+                s.work.melody = Some(guide.clone());
+                s.work.attachment = Some(guide);
                 s.note(
                     "Relevé prêt. Vérifie le guide MIDI et la description avant l’envoi à Suno.",
                 );

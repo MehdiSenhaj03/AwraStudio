@@ -120,11 +120,10 @@ fn pitch_curve_is_reversible_and_reopens() {
 }
 
 #[test]
-fn assistant_bank_respects_loop_and_keeps_originals() {
+fn agent_bank_respects_loop_and_keeps_originals() {
     use serde_json::json;
     let mut s = studio("Sam");
     s.doc.project.loop_region = Some((2., 4.));
-    s.dialogue.scope = Some(s.live_scope());
     let before = s.doc.project.clone();
     let rack = json!({"action":"audition","mode":"rack","chain":[{"autotune":{"speed":0.95}},{"reverb":{"mix":0.23}}]});
     crate::appctl::action(&mut s, &rack).unwrap();
@@ -164,10 +163,8 @@ fn comparing_suno_versions_preserves_trial_and_selection() {
     let before = s.doc.project.clone();
     s.voice_fx("double").unwrap();
     let tx = s.create.preview.as_ref().unwrap().tx.id;
-    let t = s.dialogue.current_mut();
-    t.library = true;
-    t.range = Some((2., 4.));
-    t.results = vec![("a".into(), "Sunny".into()), ("b".into(), "Soul".into())];
+    s.work.range = Some((2., 4.));
+    s.create.results = vec![("a".into(), "Sunny".into()), ("b".into(), "Soul".into())];
     for id in ["a", "b"] {
         let id = id.to_string();
         s.begin("Écoute", move || {
@@ -178,19 +175,16 @@ fn comparing_suno_versions_preserves_trial_and_selection() {
             ))
         })
         .unwrap();
-        s.create.job.as_mut().unwrap().chat = Some("Écoute Suno");
         pump_until(&mut [&mut s], |s| s[0].create.job.is_none());
     }
     assert_eq!(s.create.listening, Some(("b".into(), false)));
     s.listen_suno("a", true).unwrap();
     assert!(s.create.job.is_none());
     assert_eq!(s.create.listening, Some(("a".into(), true)));
-    assert!(s.ai_report.contains("Sunny") && s.ai_report.contains("2.0 s"));
     s.stop_sample();
     assert!(s.create.listening.is_none());
     assert_eq!(s.create.preview.as_ref().unwrap().tx.id, tx);
-    assert_eq!(s.dialogue.current().results.len(), 2);
-    s.dialogue.scope = Some(s.live_scope());
+    assert_eq!(s.create.results.len(), 2);
     crate::appctl::action(
         &mut s,
         &serde_json::json!({"action":"audition","mode":"solo"}),
@@ -250,98 +244,39 @@ fn score_and_stems_land_in_the_loop_and_undo_together() {
     assert_eq!(s.doc.project, before);
 }
 
-#[cfg(windows)]
 #[test]
-fn connected_chat_routes_every_message_and_reuses_the_original_performance() {
+fn the_sung_melody_guides_an_instrument_then_suno_without_spending() {
+    use serde_json::json;
     let mut s = studio("Sam");
-    s.settings.ai.kind = studio_ai::ProviderKind::CodexCli;
     s.create.focus = Some((2.8, 5.));
-    let path = std::env::temp_dir().join(format!("studio conductor {}.cmd", new_id()));
-    s.settings.ai.command = format!("\"{}\" exec -", path.display());
-    let respond = |tool: &str, args: serde_json::Value| {
-        let reply = serde_json::json!({"say":"Mon choix musical","calls":[{"tool":tool,"args":args}],"done":true});
-        std::fs::write(&path, format!("@echo off\r\nmore >nul\r\necho {reply}\r\n")).unwrap();
-    };
-    respond("audition", serde_json::json!({"mode":"trumpet"}));
-    s.ask_ai("Rajoute une piste de trompette qui reprend les notes que je chante");
-    assert!(s.ai_busy.is_some());
-    pump_until(&mut [&mut s], |s| {
-        s[0].ai_busy.is_none() && s[0].create.job.is_none()
-    });
-    let original = s.dialogue.current().melody.clone().unwrap();
+    crate::appctl::action(&mut s, &json!({"action":"audition","mode":"trumpet"})).unwrap();
+    pump_until(&mut [&mut s], |s| s[0].create.job.is_none());
+    let original = s.work.melody.clone().unwrap();
     assert_eq!(original.instrument, "Trompette");
     assert_eq!(original.sources[0], s.doc.project.tracks[1].name);
     assert!(midly::Smf::parse(&original.midi).is_ok());
-    respond("audition", serde_json::json!({"mode":"discard"}));
-    s.ask_ai("non c'est nul");
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
+    crate::appctl::action(&mut s, &json!({"action":"audition","mode":"discard"})).unwrap();
     assert!(s.create.preview.is_none());
     s.selected = Some(s.doc.project.tracks[2].id);
-    let brief =
-        "Solo trumpet, warm and intimate, follow MIDI timing and rests, no backing or vocals";
-    respond(
-        "suno_generate",
-        serde_json::json!({"description":brief,"guide":"previous"}),
-    );
-    s.ask_ai("non c'est nul, essaye avec suno");
-    assert!(s.ai_busy.is_some());
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    assert_eq!(s.dialogue.current().prompt.as_deref(), Some(brief));
-    assert_eq!(
-        s.dialogue.current().attachment.as_ref().unwrap().midi,
-        original.midi
-    );
-    assert_eq!(s.ai_entries.last().unwrap().text, "Mon choix musical");
+    let brief = "Solo trumpet, warm and intimate, follow MIDI timing and rests, no backing or vocals";
+    crate::appctl::action(&mut s, &json!({"action":"suno","command":"prepare","description":brief,"guide":"previous"})).unwrap();
+    assert_eq!(s.work.prompt.as_deref(), Some(brief));
+    assert_eq!(s.work.attachment.as_ref().unwrap().midi, original.midi);
+    // proposed only: nothing leaves before `confirm`
     assert!(s.create.job.is_none());
-    respond(
-        "suno_generate",
-        serde_json::json!({"description":"Solo trumpet in the pocket","guide":"selection"}),
-    );
     s.selected = Some(s.doc.project.tracks[1].id);
-    s.ask_ai("Prends les notes de cette sélection avec Suno");
-    pump_until(&mut [&mut s], |s| {
-        s[0].ai_busy.is_none() && s[0].create.job.is_none()
-    });
-    assert_eq!(
-        s.dialogue.current().attachment.as_ref().unwrap().midi,
-        original.midi
-    );
-    std::fs::remove_file(path).unwrap();
-}
-
-#[cfg(windows)]
-#[test]
-fn chatgpt_can_propose_suno_in_the_chat_and_obeys_the_opt_out() {
-    let mut s = studio("Sam");
-    let path = std::env::temp_dir().join(format!("studio chat {}.cmd", new_id()));
-    std::fs::write(&path,"@echo off\r\nmore >nul\r\necho {\"say\":\"OK\",\"calls\":[{\"tool\":\"audition\",\"args\":{\"mode\":\"suno\",\"description\":\"funk brass\"}}],\"done\":false}\r\n").unwrap();
-    s.settings.ai.kind = studio_ai::ProviderKind::CodexCli;
-    s.settings.ai.command = format!("\"{}\" exec -", path.display());
-    s.create.focus = Some((2., 5.));
-    s.ask_ai("Surprends-moi avec des cuivres");
-    s.create.focus = Some((6., 9.));
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    assert_eq!(
-        s.dialogue.current().prompt.as_deref(),
-        Some("funk brass"),
-        "{}",
-        s.ai_report
-    );
-    assert_eq!(s.dialogue.current().range, Some((2., 5.)));
-    assert!(s.create.job.is_none());
-    s.ask_ai("Essaie encore sans Suno");
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    std::fs::remove_file(path).unwrap();
-    assert!(s.dialogue.current().prompt.is_none());
-    assert!(s.create.job.is_none());
-    assert!(s.ai_report.contains("Échec"));
+    crate::appctl::action(&mut s, &json!({"action":"suno","command":"prepare","description":"Solo trumpet in the pocket","guide":"selection"})).unwrap();
+    pump_until(&mut [&mut s], |s| s[0].create.job.is_none());
+    assert_eq!(s.work.attachment.as_ref().unwrap().midi, original.midi);
+    crate::appctl::action(&mut s, &json!({"action":"suno","command":"cancel"})).unwrap();
+    assert!(s.work.prompt.is_none() && s.create.job.is_none());
 }
 
 #[test]
-fn chat_suno_download_is_additive_and_trimmed_to_original_scope() {
+fn suno_download_is_additive_and_trimmed_to_original_scope() {
     let mut s = studio("Sam");
     let before = s.doc.project.clone();
-    s.dialogue.current_mut().range = Some((3., 4.));
+    s.work.range = Some((3., 4.));
     s.begin("Import", || {
         Ok(crate::create::Output::Audio(
             vec![("Suno".into(), crate::demo::beat(2))],
@@ -349,7 +284,7 @@ fn chat_suno_download_is_additive_and_trimmed_to_original_scope() {
         ))
     })
     .unwrap();
-    s.create.job.as_mut().unwrap().chat = Some("Suno");
+    s.create.job.as_mut().unwrap().layered = true;
     pump_until(&mut [&mut s], |s| s[0].create.job.is_none());
     s.keep().unwrap();
     let t = s.doc.project.tracks.last().unwrap();
@@ -362,7 +297,7 @@ fn chat_suno_download_is_additive_and_trimmed_to_original_scope() {
 }
 
 #[test]
-fn chat_replays_the_selected_voices_as_separate_tracks() {
+fn an_instrument_replays_the_selected_voices_as_separate_tracks() {
     let mut s = studio("Sam");
     let mut copy = s.doc.project.tracks[1].clone();
     s.selected = Some(copy.id);
@@ -372,11 +307,11 @@ fn chat_replays_the_selected_voices_as_separate_tracks() {
     }
     let other = copy.id;
     s.doc.project.tracks.push(copy);
-    s.toggle_chat_track(other);
+    s.toggle_track(other);
     s.doc.project.loop_region = Some((2.8, 5.));
     let before = s.doc.project.clone();
-    assert_eq!(s.chat_context()["tracks"].as_array().unwrap().len(), 2);
-    s.ask_ai("Rajoute une piste avec des trompettes avec les notes que j’ai chantées");
+    assert_eq!(s.work_context()["tracks"].as_array().unwrap().len(), 2);
+    s.play_notes("trumpet").unwrap();
     pump_until(&mut [&mut s], |s| s[0].create.job.is_none());
     assert_eq!(s.doc.project, before);
     assert!(s.create.preview.is_some(), "{}", s.create.status);
@@ -393,54 +328,9 @@ fn chat_replays_the_selected_voices_as_separate_tracks() {
     );
     s.undo();
     assert_eq!(s.doc.project, before);
-    s.chat_fx("double").unwrap();
+    s.layer_fx("double").unwrap();
     s.keep().unwrap();
     assert_eq!(s.doc.project.tracks.len(), before.tracks.len() + 2);
-}
-
-#[test]
-fn chat_routes_and_isolates_threads_without_spending() {
-    let mut s = studio("Sam");
-    s.doc.project.loop_region = Some((1., 4.));
-    s.ask_ai("As-tu accès à Suno ?");
-    assert!(s.dialogue.current().library);
-    assert!(s.dialogue.current().prompt.is_none());
-    assert!(s.ai_entries.last().unwrap().text.contains("connecteur"));
-    let messages = s.ai_history.len();
-    s.switch_thread(1, "mon brouillon".into(), false);
-    assert!(s.ai_history.is_empty());
-    s.ask_ai("Crée un beat jazz avec Suno");
-    assert!(s.dialogue.current().prompt.is_none());
-    assert!(s.ai_entries.last().unwrap().text.contains("mode local"));
-    assert!(s.create.job.is_none());
-    s.switch_thread(0, String::new(), false);
-    assert_eq!(s.dialogue.current().draft, "mon brouillon");
-    assert_eq!(s.ai_history.len(), messages);
-    let path = std::env::temp_dir().join(format!("chat-{}.json", new_id()));
-    s.write_threads(&path).unwrap();
-    let mut restored = studio("Sam");
-    restored.read_threads(&path);
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(restored.ai_history, s.ai_history);
-    assert_eq!(restored.dialogue.current().draft, "mon brouillon");
-    restored.switch_thread(1, String::new(), false);
-    assert!(restored.ai_history[0].text.contains("jazz"));
-    assert!(restored.dialogue.current().prompt.is_none());
-    assert!(s.dialogue.current().prompt.is_none());
-    s.dialogue.route = 1;
-    assert!(crate::appctl::action(
-        &mut s,
-        &serde_json::json!({"action":"audition","mode":"suno","description":"beat"})
-    )
-    .is_err());
-    assert!(crate::appctl::action(
-        &mut s,
-        &serde_json::json!({"action":"audition","mode":"double","start":0,"end":5})
-    )
-    .is_err());
-    s.dialogue.whole = true;
-    assert!(s.chat_scope().range.is_none());
-    assert_eq!(s.doc.project.loop_region, Some((1., 4.)));
 }
 
 #[test]
@@ -721,7 +611,7 @@ fn guided_controls_follow_the_current_selection_and_reject_stale_jobs() {
     s.select_word(0).unwrap();
     s.select_word(1).unwrap();
     assert_eq!(s.span(), (2.6, 3.8));
-    s.ask_ai("Double ma voix");
+    s.voice_fx("double").unwrap();
     let p = &s.create.preview.as_ref().unwrap().project;
     assert_eq!(p.tracks[3].clips[0].start, 2.6);
     s.discard_preview();
@@ -769,108 +659,6 @@ fn piano_and_midi_generate_real_audio() {
     );
     s.discard_preview();
     assert!(s.create.staged.is_empty());
-}
-
-#[test]
-fn chatgpt_profiles_roundtrip_without_interrupting_a_turn() {
-    use studio_ai::ProviderKind::CodexCli;
-    let mut s = studio("Sam");
-    let project = s.doc.project.clone();
-    let mut profiles = crate::profiles::Profiles::default();
-    assert!(profiles.home().is_none());
-    assert!(profiles.rename("Perso"));
-    s.select_profile(CodexCli, profiles.clone());
-    s.settings.ai.command = "awra-nonexistent-xyz".into();
-    s.ai_history.push(studio_ai::ChatMessage {
-        role: "assistant".into(),
-        text: "message initial".into(),
-    });
-    s.ask_ai("ma demande");
-    let mut homes = std::collections::HashSet::new();
-    for i in 1..=6 {
-        profiles.add();
-        assert!(!profiles.rename("perso"));
-        assert!(profiles.rename(&format!("Pro {i}")));
-        assert!(homes.insert(profiles.home().unwrap()));
-        s.select_profile(CodexCli, profiles.clone());
-        assert_eq!(s.ai_sender.as_deref(), Some("Perso"));
-        assert_eq!(s.ai_history.len(), 2);
-    }
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    assert!(s.ai_report.contains("Perso"));
-    assert_eq!(s.ai_retry.as_deref(), Some("ma demande"));
-    assert_eq!(s.ai_history[0].text, "message initial");
-    let json = serde_json::to_string(&s.settings).unwrap();
-    let restored: Settings = serde_json::from_str(&json).unwrap();
-    assert_eq!(restored.chatgpt, profiles);
-    let old: Settings = serde_json::from_str("{}").unwrap();
-    assert!(old.chatgpt.home().is_none());
-    assert_eq!(s.doc.project, project);
-}
-
-#[cfg(windows)]
-#[test]
-fn switched_profile_receives_context_and_keeps_the_same_chat() {
-    let mut s = studio("Sam");
-    let mut p = crate::profiles::Profiles::default();
-    let path = std::env::temp_dir().join(format!("profile switch {}.cmd", new_id()));
-    let mut script = String::from(
-        r#"@echo off
-if "%1"=="login" (
- echo Logged in using ChatGPT
- exit /b 0
-)
-"#,
-    );
-    p.add();
-    let first = p.home().unwrap();
-    s.select_profile(studio_ai::ProviderKind::CodexCli, p.clone());
-    p.add();
-    let second = p.home().unwrap();
-    script.push_str(&format!(
-        r#"if "%CODEX_HOME%"=="{}" (
- more >nul
- echo {{"say":"continuityABC","calls":[],"done":true}}
- exit /b 0
-)
-if not "%CODEX_HOME%"=="{}" exit /b 2
-findstr /c:"continuityABC" >nul
-if errorlevel 1 exit /b 3
-echo {{"say":"secondOK","calls":[],"done":true}}
-"#,
-        first.display(),
-        second.display()
-    ));
-    std::fs::write(&path, script).unwrap();
-    s.settings.ai.command = format!("\"{}\" exec -", path.display());
-    s.ask_ai("premier message");
-    s.select_profile(studio_ai::ProviderKind::CodexCli, p);
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    assert_eq!(s.ai_entries.last().unwrap().text, "continuityABC");
-    s.ask_ai("continue");
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    assert_eq!(s.ai_entries.last().unwrap().text, "secondOK");
-    assert_eq!(s.ai_history.len(), 4);
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(first).unwrap();
-    std::fs::remove_dir(second).unwrap();
-}
-
-#[test]
-fn selected_chatgpt_handles_shortcuts_and_reports_a_failed_request_without_editing() {
-    let mut s = studio("Sam");
-    let original = s.doc.project.clone();
-    s.settings.ai.kind = studio_ai::ProviderKind::CodexCli;
-    s.settings.ai.command = "awra-missing-cli-test-xyz".into();
-    let request = "Mets-moi un autotune bien calibré";
-    s.ask_ai(request);
-    assert!(s.ai_busy.is_some());
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none());
-    assert_eq!(s.ai_retry.as_deref(), Some(request));
-    assert!(s.ai_report.contains("Échec") && s.ai_report.contains("ChatGPT"));
-    assert!(s.ai_history.is_empty());
-    assert_eq!(s.doc.project, original);
-    assert!(s.create.preview.is_none());
 }
 
 #[test]
@@ -977,9 +765,8 @@ fn multi_effect_recipe_and_equal_level_are_one_edit() {
     let mut s = studio("Sam");
     let original = s.doc.project.clone();
     s.create.focus = Some((2.8, 5.));
-    s.ask_ai("Double ma voix avec de l’autotune et un écho discret");
-    assert_eq!(s.create.recipe, "tune+double+delay");
-    assert_eq!(s.create.intensity, 0.32);
+    s.create.intensity = 0.32;
+    s.voice_fx("tune+double+delay").unwrap();
     let trial = s.create.preview.as_ref().unwrap().project.clone();
     s.phone().unwrap();
     assert!(s.create.preview.as_ref().unwrap().phone);
@@ -1049,16 +836,14 @@ fn timing_keeps_protected_audio_and_loop_punch_offsets() {
 }
 
 #[test]
-fn ai_pitch_worker_edits_live_draft_and_commits_one_transaction() {
+fn agent_pitch_worker_edits_live_draft_and_commits_one_transaction() {
     use serde_json::{json,Value};
     let mut s=studio("Sam");
     let track=s.doc.project.tracks[1].id;
     let before=s.doc.project.clone();
     s.selected=Some(track);
-    let mut scope=s.live_scope();
-    scope.range=Some((2.,4.));
-    s.dialogue.scope=Some(scope);
-    let mut host=crate::aihost::ProxyHost::new(s.req_tx.clone(),vec![]);
+    s.create.focus=Some((2.,4.));
+    let mut host=crate::aihost::ProxyHost::new(s.req_tx.clone());
     let worker=std::thread::spawn(move || {
         let mut call=|args:Value,ok:bool|{
             let out=studio_ai::tools::execute("pitch_editor",&args,&mut host);
@@ -1067,7 +852,7 @@ fn ai_pitch_worker_edits_live_draft_and_commits_one_transaction() {
             if args["command"]=="apply"{assert_eq!(out.committed.len(),1);}
             serde_json::from_str::<Value>(&out.output).unwrap()
         };
-        call(json!({"command":"open","start":1.,"end":3.}),false);
+        call(json!({"command":"open","start":3.,"end":1.}),false);
         let state=call(json!({"command":"open","track":track.to_string()}),true);
         let v=&state["current"]["version"];
         assert!(v.is_string());
@@ -1187,4 +972,37 @@ fn reset_inside_note_preserves_outside_and_undo() {
     s.step_pitch(false).unwrap();
     assert_eq!(s.pitch_editor().unwrap().lane,before);
     assert_eq!(s.pitch_editor().unwrap().range,Some((a,b)));
+}
+
+
+#[test]
+fn deleted_voice_does_not_tune_the_next_take() {
+    let mut s=studio("Sam");
+    let track=s.doc.project.tracks[1].id;
+    s.selected=Some(track);
+    s.open_pitch().unwrap();
+    pump_until(&mut [&mut s], |s| s[0].create.job.is_none());
+    s.stage_pitch().unwrap();
+    s.keep().unwrap();
+    let t=s.doc.project.track(track).unwrap().clone();
+    assert!(!t.effects[0].pitch_curve.is_empty());
+    let monitored=s.headphone_mix(track);
+    let fx=&monitored.track(track).unwrap().effects[0];
+    assert!(fx.pitch_curve.is_empty() && fx.pitch_lanes.is_empty());
+    assert_eq!(fx.params,t.effects[0].params);
+    assert_eq!(s.doc.project.track(track).unwrap().effects,t.effects);
+    let ops=t.clips.iter().map(|c| Op::RemoveClip{track,clip:c.id}).collect();
+    s.commit_ops("Remove voice",ops);
+    assert!(s.open_pitch().is_err());
+    let fx=&s.doc.project.track(track).unwrap().effects[0];
+    assert!(fx.pitch_curve.is_empty() && fx.pitch_lanes.is_empty());
+    s.undo();
+    assert_eq!(s.doc.project.track(track).unwrap().effects,t.effects);
+    s.redo();
+    // Simulate a project saved by the old version with an orphaned curve.
+    s.doc.project.track_mut(track).unwrap().effects=t.effects.clone();
+    assert!(s.open_pitch().is_err());
+    s.commit_ops("New take",vec![Op::AddClip{track,clip:t.clips[0].clone()}]);
+    let fx=&s.doc.project.track(track).unwrap().effects[0];
+    assert!(fx.pitch_curve.is_empty() && fx.pitch_lanes.is_empty());
 }

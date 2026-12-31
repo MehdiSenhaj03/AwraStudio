@@ -5,6 +5,7 @@ use std::rc::Rc;
 use awra::prelude::*;
 use awra::{ButtonAppearance, Dock, Orientation, Typography};
 
+use super::files::{self, Kind, Pick};
 use super::{button, fmt_time, label, preset, S, PRESETS};
 use crate::studio::Studio;
 
@@ -20,6 +21,7 @@ pub struct HeaderUi {
     undo: awra::Button,
     redo: awra::Button,
     session: awra::Button,
+    agent: awra::Button,
     window: awra::Window,
 }
 
@@ -135,6 +137,9 @@ impl HeaderUi {
         redo.set_tooltip_text(Some("Rétablir (Ctrl+Maj+Z)"));
         header.pack_end(&layout);
         header.pack_end(&session);
+        let agent = button("", Some("awra-studio-ai-symbolic"), ButtonAppearance::Ghost);
+        agent.set_tooltip_text(Some("Agent IA"));
+        header.pack_end(&agent);
         header.pack_end(&redo);
         header.pack_end(&undo);
 
@@ -150,6 +155,7 @@ impl HeaderUi {
             undo: undo.clone(),
             redo: redo.clone(),
             session: session.clone(),
+            agent: agent.clone(),
             window: window.clone(),
         });
 
@@ -183,6 +189,14 @@ impl HeaderUi {
                 d.hide("session");
             } else {
                 d.move_panel("session", awra::DockArea::Right);
+            }
+        });
+        let d = dock.clone();
+        agent.connect_clicked(move |_| {
+            if d.is_shown("agent") {
+                d.hide("agent");
+            } else {
+                d.move_panel("agent", awra::DockArea::Right);
             }
         });
         let d = dock.clone();
@@ -263,20 +277,15 @@ impl HeaderUi {
     }
 
     pub fn open(&self, s: &S) {
-        let dlg = awra::FileDialog::builder().title("Ouvrir un projet Awra Studio (dossier .awra)").build();
         let s = s.clone();
-        dlg.select_folder(Some(&self.window), None, move |r| {
-            if let Ok(f) = r {
-                if let Some(p) = f.path() {
-                    match studio_core::Document::open(&p) {
-                        Ok(doc) => {
-                            let mut st = s.borrow_mut();
-                            st.set_document(doc);
-                            st.settings.add_recent(&p.to_string_lossy());
-                        }
-                        Err(e) => s.borrow_mut().toasts.push(format!("Ouverture impossible : {e}")),
-                    }
+        files::pick(&self.window, Pick::new(Kind::Folder, "Ouvrir un projet Awra Studio (dossier .awra)"), move |paths| {
+            match studio_core::Document::open(&paths[0]) {
+                Ok(doc) => {
+                    let mut st = s.borrow_mut();
+                    st.set_document(doc);
+                    st.settings.add_recent(&paths[0].to_string_lossy());
                 }
+                Err(e) => s.borrow_mut().toasts.push(format!("Ouverture impossible : {e}")),
             }
         });
     }
@@ -293,40 +302,22 @@ impl HeaderUi {
             return;
         }
         let name = s.borrow().doc.project.name.clone();
-        let dlg = awra::FileDialog::builder().title("Dossier où enregistrer le projet").build();
         let s = s.clone();
-        dlg.select_folder(Some(&self.window), None, move |r| {
-            if let Ok(f) = r {
-                if let Some(p) = f.path() {
-                    let dir = p.join(format!("{}.awra", sanitize(&name)));
-                    let r = s.borrow_mut().save(Some(dir));
-                    let msg = match r {
-                        Ok(p) => format!("Enregistré dans {}", p.display()),
-                        Err(e) => format!("Enregistrement impossible : {e}"),
-                    };
-                    s.borrow_mut().toasts.push(msg);
-                }
-            }
+        files::pick(&self.window, Pick::new(Kind::Folder, "Dossier où enregistrer le projet"), move |paths| {
+            let dir = paths[0].join(format!("{}.awra", sanitize(&name)));
+            let r = s.borrow_mut().save(Some(dir));
+            let msg = match r {
+                Ok(p) => format!("Enregistré dans {}", p.display()),
+                Err(e) => format!("Enregistrement impossible : {e}"),
+            };
+            s.borrow_mut().toasts.push(msg);
         });
     }
 
     pub fn import(&self, s: &S) {
-        let filter = awra::FileFilter::new();
-        filter.set_name(Some("Audio"));
-        for e in studio_dsp::io::AUDIO_EXTENSIONS {
-            filter.add_suffix(e);
-        }
-        let dlg = awra::FileDialog::builder().title("Importer de l'audio").filter(&filter).build();
         let s = s.clone();
-        dlg.open_multiple(Some(&self.window), None, move |r| {
-            if let Ok(files) = r {
-                let paths: Vec<_> = files.iter().filter_map(|f| f.path()).collect();
-                let sel = {
-                    let st = s.borrow();
-                    st.selected.filter(|_| !st.doc.project.tracks.is_empty() && false)
-                };
-                s.borrow_mut().import_files(&paths, sel, 0.0);
-            }
+        files::pick(&self.window, Pick::new(Kind::OpenMany, "Importer de l'audio").audio(), move |paths| {
+            s.borrow_mut().import_files(&paths, None, 0.0);
         });
     }
 
@@ -354,7 +345,13 @@ impl HeaderUi {
         } else {
             self.session.set_appearance(ButtonAppearance::Ghost);
         }
-        let _ = &self.window;
+        let recent = s.activity.last().filter(|a| super::agent::now() - a.time < 20.);
+        self.agent.set_appearance(if recent.is_some() || s.engineer.is_some() { ButtonAppearance::Secondary } else { ButtonAppearance::Ghost });
+        self.agent.set_tooltip_text(Some(&match (&s.agent, s.activity.last()) {
+            (None, _) => "Agent IA · accès coupé".to_string(),
+            (_, Some(a)) => format!("Agent IA · {} : {}", a.client, a.summary),
+            _ => "Agent IA · prêt à recevoir une connexion".to_string(),
+        }));
     }
 
     pub fn tick(&self, s: &Studio) {

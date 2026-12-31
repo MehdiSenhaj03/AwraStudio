@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use studio_ai::ProviderConfig;
 use studio_plugins::PluginDesc;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -11,11 +10,13 @@ use studio_plugins::PluginDesc;
 pub struct Settings {
     /// The name shown to collaborators.
     pub user_name: String,
-    pub ai: ProviderConfig,
-    pub chatgpt: crate::profiles::Profiles,
+    /// The user's own OpenAI key, only for listening to an extract,
+    /// finding words or dictating (asked for explicitly).
+    pub openai_key: String,
+    /// AI agents may connect to the running studio (see control).
+    pub agent_access: bool,
     /// The workspace layout (Dock text form).
     pub layout: String,
-    pub chat_layout_migrated:bool,
     /// Recording latency compensation (ms).
     pub latency_ms: f64,
     pub latency_profiles: std::collections::BTreeMap<String,f64>,
@@ -76,10 +77,9 @@ impl Default for Settings {
         }
         Settings {
             user_name: name,
-            ai: ProviderConfig { proactive: true, ..Default::default() },
-            chatgpt: Default::default(),
+            openai_key: String::new(),
+            agent_access: true,
             layout: String::new(),
-            chat_layout_migrated:false,
             latency_ms: 20.0,
             latency_profiles:Default::default(),
             favorite_sound:None,
@@ -104,16 +104,35 @@ impl Default for Settings {
 }
 
 pub fn config_dir() -> PathBuf {
+    // the tests save settings and versions: never into the user's own
+    #[cfg(test)]
+    return test_dir().join("config");
+    #[cfg(not(test))]
     if let Ok(d) = std::env::var("AWRA_STUDIO_CONFIG") {
         return PathBuf::from(d);
     }
+    #[cfg(not(test))]
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("awra-studio")
+}
+
+#[cfg(test)]
+fn test_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("awra-studio-tests-{}", std::process::id()))
 }
 
 impl Settings {
     pub fn load() -> Settings {
         let p = config_dir().join("settings.json");
-        std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        std::fs::read_to_string(p).ok().and_then(|s| Settings::parse(&s)).unwrap_or_default()
+    }
+
+    /// Reads the file; an OpenAI key typed for the former assistant is kept.
+    pub fn parse(text: &str) -> Option<Settings> {
+        let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
+        if v.get("openai_key").is_none() && v["ai"]["kind"] == "OpenAi" {
+            v["openai_key"] = v["ai"]["api_key"].clone();
+        }
+        serde_json::from_value(v).ok()
     }
 
     pub fn save(&self) {
@@ -146,5 +165,10 @@ impl Settings {
 /// Where songs go by default.
 #[allow(dead_code)]
 pub fn music_dir() -> PathBuf {
-    dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Awra Studio")
+    #[cfg(test)]
+    return test_dir().join("music");
+    #[cfg(not(test))]
+    {
+        dirs::audio_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("Awra Studio")
+    }
 }

@@ -88,7 +88,7 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
     in_items.extend(devs.inputs.iter().cloned());
     in_items.push("Aucun micro".into());
     let in_refs: Vec<&str> = in_items.iter().map(String::as_str).collect();
-    let mic = awra::Dropdown::from_strings(&in_refs);
+    let mic = crate::ui::dropdown(&in_refs);
     mic.set_selected(if set.no_input {
         (in_items.len() - 1) as u32
     } else {
@@ -107,7 +107,7 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
     let mut out_items: Vec<String> = vec![sys_out];
     out_items.extend(devs.outputs.iter().cloned());
     let out_refs: Vec<&str> = out_items.iter().map(String::as_str).collect();
-    let out = awra::Dropdown::from_strings(&out_refs);
+    let out = crate::ui::dropdown(&out_refs);
     out.set_selected(set.audio_output.as_ref().and_then(|n| devs.outputs.iter().position(|d| d == n)).map(|i| i as u32 + 1).unwrap_or(0));
     row(&g, 2, "Sortie", &out, label_w);
     col.append(&g);
@@ -121,7 +121,7 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
     hear.set_halign(awra::Align::Start);
     hear.set_tooltip_text(Some("Avec un casque, écoute aussi le micro hors prise sur la piste armée ou sélectionnée."));
     row(&g2, 0, "M'entendre hors prise", &hear, label_w);
-    let mode = awra::Dropdown::from_strings(&MONITOR_MODES);
+    let mode = crate::ui::dropdown(&MONITOR_MODES);
     mode.set_selected(set.monitor_mode.min(2) as u32);
     row(&g2, 1, "Retour", &mode, label_w);
     let gain=gain_slider(s,set.monitor_gain_db,-48.,|st,v|{
@@ -130,11 +130,11 @@ pub fn controls(s: &S, label_w: i32) -> awra::Box {
     });
     row(&g2, 2, "Dans mon casque", &gain, label_w);
     let sizes: Vec<&str> = BUFFER_SIZES.iter().map(|b| b.1).collect();
-    let buf = awra::Dropdown::from_strings(&sizes);
+    let buf = crate::ui::dropdown(&sizes);
     buf.set_selected(BUFFER_SIZES.iter().position(|b| b.0 == set.buffer_frames).unwrap_or(1) as u32);
     row(&g2, 3, "Tampon", &buf, label_w);
     // Windows: WASAPI exclusive, only while the microphone is in use
-    let excl = awra::Dropdown::from_strings(&EXCLUSIVE_MODES);
+    let excl = crate::ui::dropdown(&EXCLUSIVE_MODES);
     excl.set_selected(set.exclusive.min(2) as u32);
     excl.set_tooltip_text(Some(
         "Réserve le micro (et le casque) à Awra Studio dès qu'une piste est armée : le retour passe de ≈ 20 ms à ≈ 6 ms. Pendant ce temps les autres applications n'y ont plus accès ; ils leur sont rendus 3 s après.",

@@ -310,7 +310,7 @@ pub(super) fn show(c: &Col, s: &S, e: &Editor, slot: &RefCell<Option<awra::Drawi
                 PitchShape::In,
                 PitchShape::Out,
             ];
-            let d = awra::Dropdown::from_strings(&[
+            let d = crate::ui::dropdown(&[
                 "Palier",
                 "Linéaire",
                 "Lisse",

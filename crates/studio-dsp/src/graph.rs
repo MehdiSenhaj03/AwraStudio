@@ -376,6 +376,7 @@ impl MixGraph {
                     has_signal |= mix_clip(c, pos, l, r);
                 }
             }
+            let live_only = !has_signal && t.monitor && input.is_some();
             if audible {
                 if t.monitor && self.monitor_mode != 0 {
                     if let Some(inp) = input {
@@ -393,7 +394,7 @@ impl MixGraph {
                 for s in t.chain.iter_mut() {
                     if s.enabled {
                         if let Some(p) = s.proc.as_mut() {
-                            if s.pitch_curve.is_empty() {
+                            if live_only || s.pitch_curve.is_empty() {
                                 p.set_pitch_target(None);
                                 p.set_retune_ms(None);
                                 p.process(l,r);
@@ -711,6 +712,35 @@ mod tests {
     }
 
     /// Where an impulse sung into the microphone comes out (frames).
+    #[test]
+    fn idle_mic_ignores_saved_pitch_automation() {
+        let (mut project,assets)=project_with_tone();
+        let id=project.tracks[0].id;
+        let mut tune=EffectSlot::new(EffectKind::Autotune).with("amount",0.);
+        tune.pitch_curve.push(studio_core::model::PitchRegion{start:0.,end:2.,note:72,amount:1.});
+        project.tracks[0].effects.push(tune);
+        let mut graph=MixGraph::build(&project,&assets,None,true);
+        graph.play_clips=false;
+        graph.set_monitor(Some(id));
+        graph.set_monitor_mode(2);
+        let mut plain=project.clone();
+        plain.tracks[0].effects[0].pitch_curve.clear();
+        let mut reference=MixGraph::build(&plain,&assets,None,true);
+        reference.play_clips=false;
+        reference.set_monitor(Some(id));
+        reference.set_monitor_mode(2);
+        let input=assets.get("a").unwrap().lr().0;
+        for chunk in input.chunks(128).take(100){
+            let mut l=vec![0.;chunk.len()];
+            let mut r=l.clone();
+            let mut expected=l.clone();
+            let mut other=l.clone();
+            graph.render(0,&mut l,&mut r,Some(chunk));
+            reference.render(0,&mut expected,&mut other,Some(chunk));
+            assert_eq!(l,expected);
+        }
+    }
+
     fn monitor_delay(mode: u8, chain: Vec<EffectKind>) -> usize {
         let mut p = Project::new("t");
         let mut t = Track::new("Voix", TrackKind::Vocal);

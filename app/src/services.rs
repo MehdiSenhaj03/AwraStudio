@@ -159,7 +159,7 @@ fn responses(key: String, body: Value) -> Result<Value> {
     };
     ensure!(
         !key.is_empty(),
-        "Configure une clé OpenAI dans les réglages IA ou OPENAI_API_KEY."
+        "Configure une clé OpenAI dans les réglages ou OPENAI_API_KEY."
     );
     let response: Value = ureq::post("https://api.openai.com/v1/responses")
         .timeout(Duration::from_secs(100))
@@ -189,7 +189,7 @@ pub fn review_mix(key: String, prompt: String, mix: AudioBuffer) -> Result<Outpu
         .flat_map(|x| x["content"].as_array().into_iter().flatten())
         .find_map(|x| x["text"].as_str()).map(str::trim).filter(|s| !s.is_empty())
         .context("Pas de diagnostic audio renvoyé.")?;
-    Ok(Output::MixReview(prompt, text.into()))
+    Ok(Output::MixReview(text.into()))
 }
 
 pub fn describe(key: String, prompt: String, voice: AudioBuffer, bpm: f64) -> Result<Output> {
@@ -564,7 +564,7 @@ fn run_suno(client: &mut Suno, task: SunoTask, sr: u32) -> Result<Output> {
                     let bytes = request
                         .midi
                         .as_deref()
-                        .context("Rouvre la prise et demande à ChatGPT de préparer son MIDI.")?;
+                        .context("Rouvre la prise et relève à nouveau sa mélodie.")?;
                     request.midi_id = Some(upload_score(client, bytes)?);
                 }
             }

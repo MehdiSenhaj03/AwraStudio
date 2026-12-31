@@ -69,7 +69,10 @@ pub fn state(s: &Studio) -> Value {
             "guide_take":s.create.guide,"reference_s":s.create.ref_view.or(s.reference().and_then(|r|r.range)),
             "takes":p.takes.iter().map(|(_,c)|json!({"id":c.id,"name":c.name,"start":c.start,"end":c.end()})).collect::<Vec<_>>(),
             "preview":s.create.preview.as_ref().map(|p|&p.tx.label),
-            "working":s.create.job.as_ref().map(|j|&j.label),
+            "working":s.working(),
+            "status":s.create.status,
+            "page":format!("{:?}",s.create.page).to_lowercase(),
+            "suno":s.suno_state(),
         },
         "transport": {
             "playing": e.is_playing(),
@@ -101,7 +104,7 @@ pub fn state(s: &Studio) -> Value {
             "recording_latency_compensation_ms": set.latency_ms,
             "problem": e.last_error,
         },
-        "selection": { "workspace":s.chat_context(),
+        "selection": { "workspace":s.work_context(),
             "track": s.selected.and_then(|id| p.track(id).map(|t| json!({"id": id.to_string(), "name": t.name}))),
             "clip": s.selected_clip.map(|(t, c)| json!({"track": t.to_string(), "clip": c.to_string()})),
             "master_chain_shown": s.show_master_chain,
@@ -114,7 +117,8 @@ pub fn state(s: &Studio) -> Value {
         },
         "settings": {
             "user_name": set.user_name,
-            "ai": {"provider": set.ai.kind.label(), "model": set.ai.model(), "proactive": set.ai.proactive},
+            "openai_key_set": !set.openai_key.trim().is_empty(),
+            "agent_access": set.agent_access,
             "try_upnp": set.try_upnp,
             "sync_transport": set.sync_transport,
         },
@@ -130,11 +134,12 @@ pub fn state(s: &Studio) -> Value {
             "chat": s.chat.iter().rev().take(15).rev().map(|(w, t)| json!({"from": w, "text": t})).collect::<Vec<_>>(),
         })),
         "history": {
-            "undo": hist.undo.iter().rev().take(12).map(|t| json!({"label": t.forward.label, "by": format!("{:?}", t.forward.actor)})).collect::<Vec<_>>(),
+            "undo": hist.undo.iter().rev().take(12).map(|t| json!({"id": t.forward.id.to_string(), "label": t.forward.label, "by": format!("{:?}", t.forward.actor)})).collect::<Vec<_>>(),
             "redo": hist.redo.iter().rev().take(6).map(|t| t.forward.label.clone()).collect::<Vec<_>>(),
         },
         "export": {"busy": s.export_busy, "last": s.last_export.as_ref().map(|(p, l, tp)| json!({"path": p.display().to_string(), "lufs": l, "true_peak": tp}))},
         "imports_in_progress": s.pending_imports.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        "messages": s.messages,
         "plugins_known": set.plugins.len(),
         "recent_projects": set.recent,
         "default_folder": crate::settings::music_dir().display().to_string(),
@@ -164,71 +169,13 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
     if a == "pitch_editor" {
         return pitch::run(s,v).map_err(|e|e.to_string());
     }
-    if s.dialogue.scope.as_ref().is_some_and(|sc|sc.range.is_some()) && !matches!(a.as_str(),"audition"|"compose_audio"|"import_generated_audio"|"play"|"pause"|"stop"|"seek"|"zoom_to_fit"|"toast"|"list_audio_devices"|"list_files"|"save"){
-        return Err("Passage protégé. Utilise audition ou demande de choisir Tout le morceau.".into());
-    }
     match a.as_str() {
-        "compose_audio"|"import_generated_audio"=>{
- s.assistant_audio(&a,v).map_err(|e|e.to_string())?;
- ok("Rendu lancé. Attends la préécoute avant de valider.")
- }
- "audition" => {
-            use crate::create::Page;
-            let mut sc=s.chat_scope();
-            if let Some(q)=sv(v,"track"){
-                let id=track_id(s,&json!({"track":q}))?;
-                if !sc.ids.is_empty()&&!sc.ids.contains(&id){return Err("Piste hors sélection".into())}
-                sc.ids=vec![id];
-            }
-            if let (Some(a),Some(b))=(fv(v,"start"),fv(v,"end")){
-                if !(a>=0. && b>a && b<=s.doc.project.duration()+0.001)||(s.dialogue.scope.is_some()||s.doc.project.loop_region.is_some())&&sc.range.is_some_and(|(lo,hi)|a<lo-0.00001||b>hi+0.00001){return Err("Passage hors sélection".into())}
-                sc.range=Some((a,b));
-            }
-            if let Some(i)=fv(v,"intensity").filter(|v|v.is_finite()){s.create.intensity=i.clamp(0.01,1.)}
-            let mode=sv(v,"mode").ok_or("mode manquant")?;
-            if mode=="library"{
-                if sc.route==1{return Err("Suno désactivé".into())}
-                let t=s.dialogue.current_mut();t.library=true;t.range=sc.range;t.results.clear();
-                return ok("Bouton de vérification disponible. Connexion à vérifier.");
-            }
-            if mode=="suno"{
-                let guide=sv(v,"guide").unwrap_or_else(||if s.dialogue.current().melody.is_some(){"previous".into()}else{"none".into()});
-                s.plan_suno(sv(v,"description").unwrap_or_default(),&guide,sc).map_err(|e|e.to_string())?;
-                return ok("Description prête dans le chat. Attends la confirmation de la dépense.");
-            }
-            if sc.range.is_some()&&matches!(mode.as_str(),"instrumental"|"take"){return Err("Choisis Tout le morceau pour cette action globale.".into())}
-            if s.create.job.is_some(){return Err("Un traitement est déjà en cours.".into())}
-            if matches!(mode.as_str(),"align"|"follow")&&s.chat_voices().len()>1&&sc.ids.len()>1{return Err("Sélectionne une voix à recaler à la fois.".into())}
-            let saved=(s.selected,s.create.focus,s.dialogue.scope.replace(sc.clone()));
-            s.selected=sc.ids.first().copied();
-            s.create.focus=Some(sc.range.unwrap_or((0.,s.doc.project.duration())));
-            let result=(||{
-            s.change_page(Page::Voice);
-            match mode.as_str(){
-                "align"=>s.timing(false),
-                "follow"=>s.timing(true),
-                "take"=>{s.change_page(Page::Sing);s.use_take(sv(v,"id").and_then(|x|x.parse().ok()).ok_or("prise manquante")?,true)}
-                "instrument"=>s.perform(&sv(v,"instrument").ok_or("Instrument manquant")?,None,v["params"].clone()),
-                "rack"=>s.try_rack(&sv(v,"id").unwrap_or_default(),&v["chain"]),
-                "trumpet"|"piano"|"bass"=>s.play_notes(&mode),
-                "instrumental"=>{
-                    s.change_page(Page::Music);
-                    s.create.brief=sv(v,"description").unwrap_or_default();
-                    s.generate(false)
-                }
-                "solo"=>s.solo_trial(),
-                "original"=>{s.audition(false);Ok(())}
-                "after"=>{s.audition(true);Ok(())}
-                "discard"=>{s.discard_preview();Ok(())}
-                "match"=>{s.change_page(Page::Example);s.chat_fx("match")}
-                _=>s.chat_fx(&mode)
-            }.map_err(|e|e.to_string())?;
-            ok("Préécoute demandée. Compare puis applique dans le chat.")
-            })();
-            (s.selected,s.create.focus,s.dialogue.scope)=saved;
-            let selection=(s.selected,s.span());if let Some(j)=&mut s.create.job{j.selection=selection;if j.chat.is_none(){j.chat=Some("Studio");}}
-            result
+        "compose_audio" | "import_generated_audio" => {
+            s.agent_audio(&a, v).map_err(|e| e.to_string())?;
+            ok("Rendu lancé : appelle wait, puis audition keep pour le garder.")
         }
+        "audition" => audition(s, v),
+        "suno" => suno(s, v),
         // transport
         "play" => {
             if !s.engine.is_playing() {
@@ -289,6 +236,49 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             s.ui_revision += 1;
             ok("Piste sélectionnée.")
         }
+        "select_tracks" => {
+            let ids = v["tracks"].as_array().ok_or("tracks : liste de pistes")?.iter().map(|q| track_id(s, &json!({"track": q}))).collect::<Result<Vec<_>, _>>()?;
+            s.selected = ids.first().copied();
+            s.work.extra = ids.iter().skip(1).copied().collect();
+            s.show_master_chain = false;
+            s.ui_revision += 1;
+            ok(format!("{} piste(s) sélectionnée(s).", ids.len()))
+        }
+        "select_range" => {
+            let r = fv(v, "start").zip(fv(v, "end"));
+            if let Some((a, b)) = r {
+                if a < 0. || b <= a {
+                    return Err("la fin doit suivre le début".into());
+                }
+            }
+            s.set_loop(r);
+            ok(if r.is_some() { "Passage de travail choisi." } else { "Plus de passage : tout le morceau." })
+        }
+        "page" => {
+            use crate::create::Page;
+            let page = match sv(v, "page").unwrap_or_default().as_str() {
+                "sing" => Page::Sing,
+                "music" => Page::Music,
+                "voice" => Page::Voice,
+                "example" => Page::Example,
+                "arrange" => Page::Arrange,
+                "finish" => Page::Finish,
+                other => return Err(format!("page « {other} » : sing, music, voice, example, arrange ou finish")),
+            };
+            s.change_page(page);
+            if let Some(tab) = v["tab"].as_u64() {
+                match page {
+                    Page::Voice => s.create.voice_tab = tab.min(5) as usize,
+                    Page::Music => s.create.music_tab = tab.min(3) as usize,
+                    _ => {}
+                }
+                s.ui_revision += 1;
+            }
+            if s.ui_info["panels_shown"].as_array().is_some_and(|p| !p.iter().any(|x| x == "create")) {
+                s.layout_requests.push(studio_ai::LayoutCommand::Show { panel: "create".into() });
+            }
+            ok("Page affichée.")
+        }
         "select_clip" => {
             let t = track_id(s, v)?;
             let c = sv(v, "clip").and_then(|c| c.parse::<u64>().ok()).ok_or("clip (id) attendu")?;
@@ -343,7 +333,7 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
         }
         "split_clip" => {
             let t = track_id(s, v)?;
-            let at = fv(v, "at").ok_or("at (s) attendu")?;
+            let at = fv(v, "at").or_else(|| fv(v, "time")).ok_or("at (s) attendu")?;
             let clip = match sv(v, "clip").and_then(|c| c.parse::<u64>().ok()) {
                 Some(c) => c,
                 None => s.doc.project.track(t).and_then(|tr| tr.clips.iter().find(|c| c.start < at && c.end() > at)).map(|c| c.id).ok_or("aucun clip à cet endroit")?,
@@ -351,13 +341,13 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             crate::ui::timeline::split_at(s, t, clip, at);
             ok(format!("Clip coupé à {}.", crate::ui::fmt_time(at)))
         }
-        "duplicate_clip" | "normalize_clip" | "mute_clip" | "set_fades" | "trim_clip" | "move_clip" | "copy_clip" => {
+        "duplicate_clip" | "normalize_clip" | "mute_clip" | "set_fades" | "trim_clip" | "move_clip" | "copy_clip" | "cut_clip" | "set_clip_gain" => {
             let t = track_id(s, v)?;
             let clip = match sv(v, "clip").and_then(|c| c.parse::<u64>().ok()) {
                 Some(c) => c,
                 // the clip under a time, else the track's first
                 None => {
-                    let at = fv(v, "at").unwrap_or(-1.0);
+                    let at = fv(v, "at").or_else(|| fv(v, "time")).unwrap_or(-1.0);
                     let tr = s.doc.project.track(t).ok_or("piste introuvable")?;
                     tr.clips.iter().find(|c| c.start <= at && c.end() >= at).or(tr.clips.first()).map(|c| c.id).ok_or("cette piste n'a aucun clip")?
                 }
@@ -404,6 +394,14 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
                     }
                     ok("Clip déplacé.")
                 }
+                "cut_clip" => {
+                    crate::edit::cut(s, t, clip);
+                    ok("Clip coupé (paste pour le coller).")
+                }
+                "set_clip_gain" => {
+                    crate::edit::set_gain(s, t, clip, fv(v, "db").ok_or("db attendu")?);
+                    ok("Volume du clip réglé.")
+                }
                 _ => {
                     crate::edit::copy(s, t, clip);
                     ok("Clip copié (paste pour le coller).")
@@ -412,7 +410,7 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
         }
         "paste" => {
             let track = if v.get("track").is_some() { Some(track_id(s, v)?) } else { None };
-            if crate::edit::paste(s, track, fv(v, "at")) {
+            if crate::edit::paste(s, track, fv(v, "at").or_else(|| fv(v, "time"))) {
                 ok("Collé.")
             } else {
                 Err("rien à coller".into())
@@ -427,6 +425,87 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             let t = track_id(s, v)?;
             crate::edit::move_track(s, t, v.get("delta").and_then(Value::as_i64).unwrap_or(1) as i32);
             ok("Piste déplacée.")
+        }
+        "remove_track" => {
+            let id = track_id(s, v)?;
+            s.commit_ops("Supprimer la piste", vec![Op::RemoveTrack { id }]);
+            ok("Piste supprimée (annulable).")
+        }
+        "count_in" => {
+            s.settings.count_in = bv(v, "on").unwrap_or(!s.settings.count_in);
+            s.settings.save();
+            s.ui_revision += 1;
+            ok(if s.settings.count_in { "Une mesure sera comptée avant la prise." } else { "Prise immédiate." })
+        }
+        // creation
+        "arrange" => {
+            match sv(v, "what").unwrap_or_default().as_str() {
+                "repeat" => s.arrange(false),
+                "remove" => s.arrange(true),
+                "move" => {
+                    let to = fv(v, "to").ok_or("to (s) attendu")?;
+                    s.move_section(to)
+                }
+                _ => return Err("what : repeat, remove ou move".into()),
+            }
+            .map_err(|e| e.to_string())?;
+            ok(s.create.status.clone())
+        }
+        "find_sections" => done(s, |s| s.find_sections()),
+        "tap_tempo" => {
+            s.tap_tempo();
+            ok(format!("Tempo : {:.0} BPM.", s.doc.project.bpm))
+        }
+        "melody" => {
+            let notes = v["notes"].as_array().ok_or("notes : [MIDI ou null, …]")?;
+            s.create.melody = notes.iter().map(|n| n.as_u64().filter(|n| *n < 128).map(|n| n as u8)).collect();
+            s.create.note_edit = None;
+            s.create.melody_source = None;
+            s.create.melody_start = fv(v, "start");
+            done(s, |s| s.melody())
+        }
+        "drum_steps" => {
+            let steps = v["steps"].as_array().filter(|x| x.len() == 16).ok_or("steps : 16 booléens")?;
+            s.create.steps = steps.iter().enumerate().fold(0, |bits, (i, on)| if on == true || on == 1 { bits | 1 << i } else { bits });
+            s.ui_revision += 1;
+            ok("Grosse caisse réglée : audition mode instrumental pour l'entendre.")
+        }
+        "star_take" => {
+            s.star_take();
+            ok(s.create.status.clone())
+        }
+        "phone_check" => done(s, |s| s.phone()),
+        "match_level" => done(s, |s| s.match_level()),
+        "save_version" => done(s, |s| s.version()),
+        "play_export" => {
+            let path = sv(v, "path").map(PathBuf::from).or_else(|| s.last_export.as_ref().map(|x| x.0.clone())).ok_or("aucun export à écouter")?;
+            done(s, |s| s.play_export(path))
+        }
+        "import_midi" => {
+            let path = PathBuf::from(sv(v, "path").ok_or("path attendu")?);
+            done(s, |s| s.midi(path))
+        }
+        "reference_range" => {
+            let (a, z) = (fv(v, "start").ok_or("start attendu")?, fv(v, "end").ok_or("end attendu")?);
+            done(s, |s| s.set_example(a, z))
+        }
+        "listen_gpt" => {
+            let prompt = sv(v, "prompt").unwrap_or_default();
+            match sv(v, "what").unwrap_or_else(|| "mix".into()).as_str() {
+                "mix" => done(s, |s| s.ask_mix_audio(prompt)),
+                "words" => done(s, |s| s.words()),
+                "describe" => done(s, |s| {
+                    if !prompt.is_empty() {
+                        s.create.brief = prompt;
+                    }
+                    s.describe_instrumental()
+                }),
+                what @ ("voice" | "compare") => done(s, |s| {
+                    s.create.action = prompt;
+                    s.ask_audio(what == "compare")
+                }),
+                _ => Err("what : mix, voice, compare, words ou describe".into()),
+            }
         }
         "add_marker" => {
             let t = fv(v, "time").unwrap_or_else(|| s.engine.position());
@@ -514,9 +593,6 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             if let Some(b) = bv(v, "try_upnp") {
                 st.try_upnp = b;
             }
-            if let Some(b) = bv(v, "proactive") {
-                st.ai.proactive = b;
-            }
             if let Some(b) = bv(v, "sync_transport") {
                 st.sync_transport = b;
             }
@@ -569,7 +645,14 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             Ok(json!({"ok": true, "folder": d.display().to_string(), "say": format!("Projet enregistré dans {}.", d.display())}))
         }
         "export" => {
-            let path = sv(v, "path").map(PathBuf::from).unwrap_or_else(|| crate::settings::music_dir().join(format!("{}.wav", file_name(s))));
+            if !s.can_render() {
+                return Err(s.toasts.last().cloned().unwrap_or_else(|| "export impossible".into()));
+            }
+            let mp3 = sv(v, "format").is_some_and(|f| f.eq_ignore_ascii_case("mp3"));
+            let mut path = sv(v, "path").map(PathBuf::from).unwrap_or_else(|| crate::settings::music_dir().join(format!("{}.wav", file_name(s))));
+            if mp3 || path.extension().is_none() {
+                path.set_extension(if mp3 { "mp3" } else { "wav" });
+            }
             if let Some(d) = path.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
@@ -592,7 +675,7 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
                 return Err(format!("{} n'existe pas", p.display()));
             }
             let track = if v.get("track").is_some() { Some(track_id(s, v)?) } else { None };
-            s.import_files(&paths, track, fv(v, "at").unwrap_or(0.0));
+            s.import_files(&paths, track, fv(v, "at").or_else(|| fv(v, "time")).unwrap_or(0.0));
             ok(format!("{} fichier(s) en cours d'import.", paths.len()))
         }
         "add_reference" => {
@@ -617,10 +700,19 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
         }
         // history
         "undo" => {
+            if let Some(id) = sv(v, "id").and_then(|x| x.parse().ok()) {
+                return if s.undo_transaction(id) { ok("Annulé.") } else { Err("transaction introuvable ou déjà annulée".into()) };
+            }
+            if !s.doc.history.can_undo() {
+                return Err("rien à annuler".into());
+            }
             s.undo();
             ok("Annulé.")
         }
         "redo" => {
+            if !s.doc.history.can_redo() {
+                return Err("rien à rétablir".into());
+            }
             s.redo();
             ok("Rétabli.")
         }
@@ -653,7 +745,174 @@ pub fn action(s: &mut Studio, v: &Value) -> Result<Value, String> {
             s.toasts.push(sv(v, "text").unwrap_or_default());
             ok("Message affiché.")
         }
+        "agent_access" => {
+            // answered first: closing the door also closes this connection
+            s.ui_actions.push(UiAction::AgentAccess(bv(v, "on").ok_or("on attendu")?));
+            ok("Accès des agents modifié.")
+        }
+        "quit" => {
+            s.ui_actions.push(UiAction::Window("close".into()));
+            ok("Fermeture demandée : le projet est enregistré avant.")
+        }
         other => Err(format!("action inconnue : {other}")),
+    }
+}
+
+/// A creation step, answered with what the studio says about it.
+fn done(s: &mut Studio, f: impl FnOnce(&mut Studio) -> anyhow::Result<()>) -> Result<Value, String> {
+    f(s).map_err(|e| e.to_string())?;
+    s.ui_revision += 1;
+    let working = s.create.job.as_ref().map(|j| j.label.clone());
+    Ok(json!({"ok": true, "say": s.create.status, "working": working, "next": working.as_ref().map(|_| "wait")}))
+}
+
+/// A trial on the tracks and passage named (or selected), heard before it
+/// is kept.
+fn audition(s: &mut Studio, v: &Value) -> Result<Value, String> {
+    use crate::create::Page;
+    let mode = sv(v, "mode").ok_or("mode manquant")?;
+    match mode.as_str() {
+        "keep" => {
+            let p = s.create.preview.as_mut().ok_or("aucun essai à garder")?;
+            p.tx.actor = Actor::Ai;
+            let (id, label) = (p.tx.id.to_string(), p.tx.label.clone());
+            s.keep().map_err(|e| e.to_string())?;
+            return Ok(json!({"ok": true, "committed": id, "label": label, "say": "Essai gardé (annulable)."}));
+        }
+        "discard" => {
+            s.discard_preview();
+            return ok("Essai retiré.");
+        }
+        "original" | "after" => {
+            if s.create.preview.is_none() {
+                return Err("aucun essai en cours".into());
+            }
+            s.audition(mode == "after");
+            return ok("Écoute lancée.");
+        }
+        "solo" => return done(s, |s| s.solo_trial()),
+        _ => {}
+    }
+    let mut sc = s.work_scope();
+    if let Some(list) = v["tracks"].as_array().filter(|l| !l.is_empty()) {
+        sc.ids = list.iter().map(|q| track_id(s, &json!({"track": q}))).collect::<Result<Vec<_>, _>>()?;
+    } else if v.get("track").is_some() {
+        sc.ids = vec![track_id(s, v)?];
+    }
+    if let (Some(a), Some(b)) = (fv(v, "start"), fv(v, "end")) {
+        if a < 0. || b <= a {
+            return Err("la fin doit suivre le début".into());
+        }
+        sc.range = Some((a, b));
+    }
+    if let Some(i) = fv(v, "intensity").filter(|v| v.is_finite()) {
+        s.create.intensity = i.clamp(0.01, 1.)
+    }
+    if s.create.job.is_some() {
+        return Err("Un traitement est déjà en cours : appelle wait.".into());
+    }
+    let saved = (s.selected, s.create.focus, s.work.scope.replace(sc.clone()));
+    s.selected = sc.ids.first().copied().or(s.selected);
+    s.create.focus = Some(sc.range.unwrap_or((0., s.doc.project.duration())));
+    if matches!(mode.as_str(), "align" | "follow") && sc.ids.len() > 1 && s.work_voices().len() > 1 {
+        (s.selected, s.create.focus, s.work.scope) = saved;
+        return Err("Recale une voix à la fois (track).".into());
+    }
+    s.change_page(Page::Voice);
+    let result = match mode.as_str() {
+        "align" => s.timing(false),
+        "follow" => s.timing(true),
+        "take" => {
+            s.change_page(Page::Sing);
+            match sv(v, "id").and_then(|x| x.parse().ok()) {
+                Some(id) => s.use_take(id, true),
+                None => Err(anyhow::anyhow!("id de la prise manquant")),
+            }
+        }
+        "instrument" => match sv(v, "instrument") {
+            Some(i) => s.perform(&i, None, v["params"].clone()),
+            None => Err(anyhow::anyhow!("instrument manquant")),
+        },
+        "rack" => s.try_rack(&sv(v, "id").unwrap_or_default(), &v["chain"]),
+        "trumpet" | "piano" | "bass" => s.play_notes(&mode),
+        "instrumental" => {
+            s.change_page(Page::Music);
+            s.create.brief = sv(v, "description").unwrap_or_default();
+            s.generate(false)
+        }
+        "match" => {
+            s.change_page(Page::Example);
+            s.layer_fx("match")
+        }
+        _ => s.layer_fx(&mode),
+    };
+    (s.selected, s.create.focus, s.work.scope) = saved;
+    // a job checks, when it ends, that the selection is still the one it
+    // was started from
+    let selection = (s.selected, s.span());
+    if let Some(j) = &mut s.create.job {
+        j.selection = selection;
+    }
+    result.map_err(|e| e.to_string())?;
+    let working = s.create.job.as_ref().map(|j| j.label.clone());
+    Ok(json!({"ok": true, "working": working, "trial": s.create.preview.as_ref().map(|p| &p.tx.label),
+        "say": if working.is_some() { "Calcul lancé : wait, puis keep ou discard." } else { "Essai prêt : keep ou discard." }}))
+}
+
+fn suno(s: &mut Studio, v: &Value) -> Result<Value, String> {
+    use crate::services::SunoTask;
+    let show = |s: &mut Studio| {
+        s.change_page(crate::create::Page::Music);
+        s.create.music_tab = 2;
+    };
+    match sv(v, "command").unwrap_or_default().as_str() {
+        "status" => Ok(s.suno_state()),
+        "library" => {
+            show(s);
+            let cursor = sv(v, "cursor");
+            done(s, |s| s.suno(SunoTask::Library(cursor)))
+        }
+        "prepare" => {
+            let mut scope = s.work_scope();
+            if let Some(r) = fv(v, "start").zip(fv(v, "end")).filter(|(a, b)| b > a) {
+                scope.range = Some(r);
+            }
+            let guide = sv(v, "guide").unwrap_or_else(|| "none".into());
+            show(s);
+            s.plan_suno(sv(v, "description").unwrap_or_default(), &guide, scope).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "working": s.working(), "state": s.suno_state(), "say": "Proposition prête : confirm l'envoie et dépense des crédits Suno."}))
+        }
+        "confirm" => {
+            show(s);
+            done(s, |s| s.send_suno(None))
+        }
+        "cancel" => {
+            s.cancel_suno();
+            ok("Proposition abandonnée.")
+        }
+        "listen" => {
+            let id = sv(v, "id").ok_or("id attendu")?;
+            let mix = bv(v, "mix").unwrap_or(true);
+            done(s, |s| s.listen_suno(&id, mix))
+        }
+        "import" => {
+            let id = sv(v, "id").ok_or("id attendu")?;
+            let spend = bv(v, "spend_credit").unwrap_or(false);
+            show(s);
+            done(s, |s| s.send_suno(Some(SunoTask::Download(id, spend))))
+        }
+        "variation" => {
+            s.create.suno_source = match sv(v, "id") {
+                None => None,
+                Some(id) => {
+                    let name = s.create.results.iter().find(|(k, _)| *k == id).map_or_else(|| id.clone(), |x| x.1.clone());
+                    Some((id, name))
+                }
+            };
+            show(s);
+            ok(if s.create.suno_source.is_some() { "La prochaine création partira de ce titre." } else { "La prochaine création partira de zéro." })
+        }
+        other => Err(format!("commande Suno inconnue : {other}")),
     }
 }
 

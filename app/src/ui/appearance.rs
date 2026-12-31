@@ -36,8 +36,8 @@ impl Default for Appearance {
 pub const PARTS: [(&str, &str, &str); 6] = [
     ("window", "Fond de la fenêtre", "Le verre derrière tout le studio"),
     ("header", "Barre du haut", "Transport, titre, boutons"),
-    ("panels", "Panneaux", "Le fond de chaque panneau (timeline, effets, assistant…)"),
-    ("cards", "Cartes", "Effets, messages de l'IA, sections de paroles"),
+    ("panels", "Panneaux", "Le fond de chaque panneau (timeline, effets, paroles…)"),
+    ("cards", "Cartes", "Effets, journal de l'agent, sections de paroles"),
     ("menus", "Menus et fenêtres", "Menus, popovers, dialogues"),
     ("lanes", "Pistes de la timeline", "Le fond des pistes audio"),
 ];

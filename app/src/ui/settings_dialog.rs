@@ -1,13 +1,12 @@
 //! Settings, in three tabs: Appearance (theme, accent, glass or opaque,
-//! the opacity of each part, previewed live), the AI assistant, and
-//! audio & sessions.
+//! the opacity of each part, previewed live), AI agents, and audio &
+//! sessions.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use awra::prelude::*;
 use awra::{Orientation, Typography};
-use studio_ai::ProviderKind;
 
 use super::appearance::{self, Appearance, ACCENTS, PARTS};
 use super::{label, S};
@@ -35,13 +34,10 @@ fn grid() -> awra::Grid {
 fn appearance_tab(draft: &Rc<RefCell<Appearance>>) -> awra::Box {
     let col = awra::Box::new(Orientation::Vertical, 14);
     let g = grid();
-    let theme = awra::SegmentedControl::new();
-    for t in ["Système", "Clair", "Sombre"] {
-        theme.append(t);
-    }
+    let theme = super::segmented(&["Système", "Clair", "Sombre"]);
     theme.set_selected(draft.borrow().theme as u32);
     row(&g, 0, "Thème", &theme);
-    let accents = awra::Dropdown::from_strings(&ACCENTS.iter().map(|a| a.0).collect::<Vec<_>>());
+    let accents = crate::ui::dropdown(&ACCENTS.iter().map(|a| a.0).collect::<Vec<_>>());
     let cur = draft.borrow().accent.clone().unwrap_or_default();
     accents.set_selected(ACCENTS.iter().position(|a| a.1 == cur).unwrap_or(0) as u32);
     row(&g, 1, "Couleur d'accent", &accents);
@@ -179,74 +175,9 @@ pub fn open(s: &S, window: &awra::Window) {
     open_tab(s, window, 0);
 }
 
-/// Login may wait for a browser callback. Only the latest check can change
-/// this dialog, even if the user switches provider while it is running.
-#[derive(Clone)]
-struct LoginLink {
-    copy:awra::Button,
-    url:Rc<RefCell<Option<String>>>,
-    pending:Rc<RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>>,
-}
-impl LoginLink{
-    fn clear(&self){
-        if let Some(flag)=self.pending.take(){flag.store(true,std::sync::atomic::Ordering::Relaxed);}
-        self.url.replace(None);
-        self.copy.set_visible(false);
-    }
-}
-fn check_chatgpt(button:&awra::Button, info:&awra::Label, generation:Rc<std::cell::Cell<u64>>, custom:String, home:Option<std::path::PathBuf>, sign_in:bool, other:bool, link:LoginLink) {
-    link.clear();
-    use studio_ai::agent::{profile_session,CodexSession};
-    use awra::glib::ControlFlow;
-    let id=generation.get()+1;
-    generation.set(id);
-    button.set_sensitive(false);
-    info.set_text("Vérification de la session ChatGPT…");
-    let (tx,rx)=std::sync::mpsc::channel();
-    let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    link.pending.replace(Some(cancel.clone()));
-    std::thread::spawn(move||{
-        let notify=tx.clone();
-        let result=if sign_in&&other{
-            studio_ai::agent::browser_login(&custom,home.as_deref(),move|url|{let _=notify.send(Err(Some(url)));},cancel)
-        }else{profile_session(&custom,home.as_deref(),sign_in,||{let _=notify.send(Err(None));})};
-        let email=if matches!(result,Ok(CodexSession::ChatGpt)){studio_ai::agent::profile_email(&custom,home.as_deref())}else{None};
-        let _=tx.send(Ok((result,email)));
-    });
-    let (button,info)=(button.downgrade(),info.downgrade());
-    awra::glib::timeout_add_local(std::time::Duration::from_millis(80),move||{
-        let (Some(b),Some(l))=(button.upgrade(),info.upgrade()) else{link.clear();return ControlFlow::Break};
-        if generation.get()!=id{return ControlFlow::Break;}
-        let (result,email)=match rx.try_recv(){
-            Ok(Err(Some(url)))=>{
-                link.url.replace(Some(url));
-                link.copy.set_label("Copier le lien de connexion");
-                link.copy.set_visible(true);
-                l.set_text("Colle ce lien privé dans le navigateur de ton choix sur cet ordinateur. Garde cette fenêtre ouverte.");
-                return ControlFlow::Continue
-            }
-            Ok(Err(None))=>{l.set_text("Termine la connexion dans ton navigateur. La vérification reprendra ici.");return ControlFlow::Continue}
-            Ok(Ok(result))=>result,
-            Err(std::sync::mpsc::TryRecvError::Empty)=>return ControlFlow::Continue,
-            Err(_)=>(Err("Vérification interrompue.".into()),None)
-        };
-        link.clear();
-        b.set_sensitive(true);
-        b.set_label("Vérifier la connexion");
-        match result {
-            Ok(CodexSession::ChatGpt)=>l.set_text(&format!("✓ ChatGPT connecté · {}",email.as_deref().unwrap_or("Adresse indisponible"))),
-            Ok(CodexSession::SignedOut)=>{b.set_label("Se connecter à ChatGPT");l.set_text("Codex détecté. Connecte ton compte dans le navigateur.");}
-            Ok(CodexSession::ApiKey)=>l.set_text("Codex utilise une clé API. Pour utiliser ton abonnement, connecte ChatGPT dans Codex."),
-            Err(reason)=>l.set_text(&reason),
-        }
-        ControlFlow::Break
-    });
-}
-
-/// Opens the settings on a tab (0 appearance, 1 AI, 2 audio & session).
+/// Opens the settings on a tab (0 appearance, 1 agents, 2 audio & session).
 pub fn open_tab(s: &S, window: &awra::Window, tab: u32) {
     let st = s.borrow();
-    let cfg = st.settings.ai.clone();
     let before = st.settings.appearance.clone();
     let draft = Rc::new(RefCell::new(before.clone()));
     let dlg = awra::Dialog::new(Some(window));
@@ -254,10 +185,7 @@ pub fn open_tab(s: &S, window: &awra::Window, tab: u32) {
     dlg.set_content_width(640);
 
     let root = awra::Box::new(Orientation::Vertical, 14);
-    let tabs = awra::SegmentedControl::new();
-    for t in ["Apparence", "Assistant IA", "Audio et session"] {
-        tabs.append(t);
-    }
+    let tabs = super::segmented(&["Apparence", "Agent IA", "Audio et session"]);
     tabs.set_halign(awra::Align::Center);
     let stack = awra::Stack::new();
     stack.set_transition_type(awra::StackTransitionType::Crossfade);
@@ -275,98 +203,26 @@ pub fn open_tab(s: &S, window: &awra::Window, tab: u32) {
     // AI
     let ai = awra::Box::new(Orientation::Vertical, 12);
     let intro = label(
-        "L’ingénieur local fonctionne hors ligne. ChatGPT via Codex utilise ton abonnement pour le chat et les commandes de mixage. L’envoi d’extraits audio à GPT demande une clé API OpenAI séparée.",
+        "Connecte l'IA de ton choix (Claude, ChatGPT via Codex, Cursor, un modèle local…). Elle voit et pilote tout le studio en direct, et chaque changement s'annule.",
         Typography::Muted,
     );
     intro.set_wrap(true);
     ai.append(&intro);
     let g = grid();
-    let kinds: Vec<&str> = ProviderKind::ALL.iter().map(|k| k.label()).collect();
-    let provider = awra::Dropdown::from_strings(&kinds);
-    provider.set_selected(ProviderKind::ALL.iter().position(|k| *k == cfg.kind).unwrap_or(0) as u32);
-    row(&g, 0, "Modèle", &provider);
-    let model = awra::Entry::new();
-    model.set_text(&cfg.model);
-    let model_l = row(&g, 1, "Nom du modèle", &model);
+    let access = awra::Switch::new();
+    access.set_active(st.settings.agent_access);
+    access.set_halign(awra::Align::Start);
+    row(&g, 0, "Laisser les agents piloter le studio", &access);
     let key = awra::PasswordEntry::new();
-    key.set_text(&cfg.api_key);
-    let key_l = row(&g, 2, "Clé API", &key);
-    let url = awra::Entry::new();
-    url.set_text(&cfg.base_url);
-    url.set_placeholder_text(Some("par défaut"));
-    let url_l = row(&g, 3, "Adresse du serveur", &url);
-    let cmd = awra::Entry::new();
-    cmd.set_text(&cfg.command);
-    let cmd_l = row(&g, 4, "Commande (CLI)", &cmd);
-    let login = awra::Button::with_label("Se connecter…");
-    login.set_appearance(awra::ButtonAppearance::Secondary);
-    let profiles=Rc::new(RefCell::new(st.settings.chatgpt.clone()));
-    let selector=awra::Dropdown::from_strings(&profiles.borrow().names());
-    selector.set_selected(profiles.borrow().index() as u32);
-    selector.set_hexpand(true);
-    let list=awra::Box::new(Orientation::Horizontal,6);
-    list.append(&selector);
-    let add=awra::Button::with_label("+ Ajouter");
-    list.append(&add);
-    let list_l=row(&g,5,"Profil ChatGPT",&list);
-    let edit=awra::Box::new(Orientation::Horizontal,6);
-    let nickname=awra::Entry::new();
-    nickname.set_hexpand(true);
-    nickname.set_placeholder_text(Some("Ex. Perso, Pro, Studio…"));
-    let rename=awra::Button::with_label("Renommer");
-    edit.append(&nickname);
-    edit.append(&rename);
-    let edit_l=row(&g,6,"Nouveau nom",&edit);
-    let login_l = row(&g, 7, "Connexion", &login);
-    let proactive = awra::Switch::new();
-    proactive.set_active(cfg.proactive);
-    proactive.set_halign(awra::Align::Start);
-    row(&g, 8, "Conseils après chaque prise", &proactive);
+    key.set_text(&st.settings.openai_key);
+    key.set_placeholder_text(Some("facultatif"));
+    row(&g, 1, "Clé API OpenAI", &key);
     ai.append(&g);
-    let account=label("",Typography::Label);
-    account.set_wrap(true);
-    ai.append(&account);
-    let generation=Rc::new(std::cell::Cell::new(0));
-    let browser=awra::Box::new(Orientation::Horizontal,8);
-    let other=awra::Switch::new();
-    browser.append(&other);
-    browser.append(&label("Utiliser un autre navigateur",Typography::Label));
-    ai.append(&browser);
-    let link=LoginLink{copy:awra::Button::with_label("Copier le lien de connexion"),url:Default::default(),pending:Default::default()};
-    link.clear();
-    let value=link.url.clone();
-    link.copy.connect_clicked(move|b|{
-        if let Some(url)=value.borrow().as_ref(){
-            b.set_clipboard_text(url);
-            b.set_label("Lien copié · Copier à nouveau");
-        }
-    });
-    ai.append(&link.copy);
-    let hint=label("Ajoute un profil, donne-lui un nom puis connecte le compte voulu dans ton navigateur. Le prochain message partagera le contexte récent du fil et du morceau avec le profil choisi.",Typography::Muted);
+    let hint = label("La clé sert seulement aux boutons « GPT » : faire écouter un extrait, repérer les mots ou dicter. Rien n'est envoyé tant que toi, ou un agent à ta demande, ne les utilise pas.", Typography::Muted);
     hint.set_wrap(true);
     ai.append(&hint);
-    let refresh_profiles={
-        let profiles=profiles.clone();
-        let selector=selector.clone();
-        let nickname=nickname.clone();
-        move ||super::while_updating(||{
-            let p=profiles.borrow();
-            selector.set_strings(&p.names());
-            selector.set_selected(p.index() as u32);
-            nickname.set_text("");
-        })
-    };
-    {
-        let (p,a,refresh)=(profiles.clone(),account.clone(),refresh_profiles.clone());
-        rename.connect_clicked(move |_|{
-            if !p.borrow_mut().rename(&nickname.text()){
-                a.set_text("Choisis un nom non vide et différent des autres profils.");
-                return;
-            }
-            refresh();
-            a.set_text("Nom modifié. Clique sur Enregistrer pour le conserver.");
-        });
-    }
+    ai.append(&super::section("Connecter une IA"));
+    ai.append(&super::agent::ways_box(&st));
     stack.add_named(&ai, Some("ai"));
 
     // Audio & session
@@ -402,106 +258,6 @@ pub fn open_tab(s: &S, window: &awra::Window, tab: u32) {
         stack.set_visible_child_name(["look", "ai", "audio"][tab.min(2) as usize]);
     }
 
-    let update_sensitivity = {
-        let (key, url, cmd, login, model) = (key.clone(), url.clone(), cmd.clone(), login.clone(), model.clone());
-        let labels = (key_l, url_l, cmd_l, login_l, model_l);
-        let account=account.clone();
-        let generation=generation.clone();
-        let profiles=profiles.clone();
-        let link=link.clone();
-        let list=list.downgrade();
-        let edit=edit.downgrade();
-        // only what the chosen model needs is shown
-        move |k: ProviderKind| {
-            let show = |w: &awra::Widget, l: &awra::Label, on: bool| {
-                w.set_visible(on);
-                l.set_visible(on);
-            };
-            show(key.as_ref(), &labels.0, k.needs_key() || k == ProviderKind::OpenAiCompatible);
-            show(url.as_ref(), &labels.1, matches!(k, ProviderKind::OpenAi | ProviderKind::Anthropic | ProviderKind::OpenAiCompatible));
-            show(cmd.as_ref(), &labels.2, matches!(k, ProviderKind::CodexCli | ProviderKind::ClaudeCli));
-            cmd.set_placeholder_text(Some(if k == ProviderKind::ClaudeCli { "par défaut : claude -p …" } else { "par défaut : codex exec …" }));
-            show(login.as_ref(), &labels.3, k.login_command().is_some());
-            generation.set(generation.get()+1);
-            login.set_sensitive(true);
-            login.set_label("Se connecter…");
-            account.set_visible(k==ProviderKind::CodexCli);
-            link.clear();browser.set_visible(k==ProviderKind::CodexCli);
-            let (Some(list),Some(edit))=(list.upgrade(),edit.upgrade()) else{return};
-            show(list.as_ref(),&list_l,k==ProviderKind::CodexCli);
-            show(edit.as_ref(),&edit_l,k==ProviderKind::CodexCli);
-            hint.set_visible(k==ProviderKind::CodexCli);
-            if k==ProviderKind::CodexCli {
-                if cmd.text().trim().is_empty(){
-                    check_chatgpt(&login,&account,generation.clone(),String::new(),profiles.borrow().home(),false,false,link.clone());
-                }else{
-                    login.set_label("Vérifier la connexion");
-                    account.set_text("Commande personnalisée. Vérifie la session avant d’enregistrer.");
-                }
-            }
-            show(model.as_ref(), &labels.4, !matches!(k, ProviderKind::Local | ProviderKind::CodexCli | ProviderKind::ClaudeCli));
-            model.set_placeholder_text(Some(k.default_model()));
-        }
-    };
-    update_sensitivity(cfg.kind);
-    {
-        let (p,update)=(profiles.clone(),update_sensitivity.clone());
-        let refresh=refresh_profiles.clone();
-        add.connect_clicked(move |_|{
-            p.borrow_mut().add();
-            refresh();
-            update(ProviderKind::CodexCli);
-        });
-    }
-    {
-        let (p,update)=(profiles.clone(),update_sensitivity.clone());
-        selector.connect_selected_notify(move |d|{
-            if super::updating(){return;}
-            let mut profiles=p.borrow_mut();
-            let Some(item)=profiles.items.get(d.selected() as usize) else{return};
-            profiles.active=item.id;
-            drop(profiles);
-            update(ProviderKind::CodexCli);
-        });
-    }
-    let u2 = update_sensitivity.clone();
-    provider.connect_selected_notify(move |d| u2(ProviderKind::ALL[d.selected() as usize % ProviderKind::ALL.len()]));
-    {
-        let (provider, c, command) = (provider.clone(), s.clone(),cmd.clone());
-        let (info,seq,check)=(account.clone(),generation.clone(),login.clone());
-        let link=link.clone();
-        let clear=link.clone();
-        cmd.connect_changed(move |_|{
-            clear.clear();
-            seq.set(seq.get()+1);
-            check.set_sensitive(true);
-            info.set_text("Commande modifiée. Vérifie à nouveau la connexion.");
-        });
-        let profiles=profiles.clone();
-        login.connect_clicked(move |b| {
-            let k = ProviderKind::ALL[provider.selected() as usize % ProviderKind::ALL.len()];
-            if k==ProviderKind::CodexCli{
-                let p=profiles.borrow();
-                // Keep the new login addressable even when the browser returns
-                // after the settings window closes. Activation still needs Save.
-                let mut st=c.borrow_mut();
-                for item in &p.items {
-                    if !st.settings.chatgpt.items.iter().any(|old|old.id==item.id){
-                        st.settings.chatgpt.items.push(item.clone());
-                    }
-                }
-                st.settings.save();
-                st.ui_revision+=1;
-                drop(st);
-                check_chatgpt(b,&account,generation.clone(),command.text(),p.home(),true,other.is_active(),link.clone());
-            } else if let Some(cmd) = k.login_command() {
-                match std::process::Command::new(cmd[0]).args(&cmd[1..]).spawn() {
-                    Ok(mut child) => {std::thread::spawn(move||{let _=child.wait();}); c.borrow_mut().toasts.push("Termine la connexion dans le navigateur.".into());}
-                    Err(e) => c.borrow_mut().toasts.push(format!("Impossible de lancer « {} » ({e}).", cmd[0])),
-                }
-            }
-        });
-    }
     dlg.set_body(Some(&root));
     dlg.add_response("cancel", "Annuler");
     dlg.add_response("ok", "Enregistrer");
@@ -509,17 +265,12 @@ pub fn open_tab(s: &S, window: &awra::Window, tab: u32) {
     dlg.set_default_response(Some("ok"));
     let c = s.clone();
     dlg.connect_response(None, move |d, r| {
-        link.clear();
         let mut st = c.borrow_mut();
         if r == "ok" {
-            let kind=ProviderKind::ALL[provider.selected() as usize % ProviderKind::ALL.len()];
-            st.select_profile(kind,profiles.borrow().clone());
-            let ai = &mut st.settings.ai;
-            ai.model = model.text();
-            ai.api_key = key.text();
-            ai.base_url = url.text();
-            ai.command = cmd.text();
-            ai.proactive = proactive.is_active();
+            st.settings.openai_key = key.text().trim().to_string();
+            if st.settings.agent_access != access.is_active() {
+                st.set_agent_access(access.is_active());
+            }
             st.settings.user_name = name.text();
             st.settings.latency_ms = latency.value();
             st.settings.count_in = count_in.is_active();

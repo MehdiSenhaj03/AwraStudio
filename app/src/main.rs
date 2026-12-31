@@ -1,13 +1,15 @@
 //! Awra Studio: a music studio that is simple to start with, free to go
-//! further, with an AI sound engineer that acts, and friends who join from
+//! further, that any AI agent can drive live, and friends who join from
 //! home.
 //!
 //! Usage:
 //!   awra-studio [project.awra]          open the studio (and a project)
 //!   awra-studio --demo                  open the demo song
 //!   awra-studio --screenshot out.png [--demo] [--size 1440x900]
-//!               [--layout recording] [--ask "…"] [--select N] [--dark]
+//!               [--layout recording] [--select N] [--dark]
 //!                                       render the interface offscreen
+//!   awra-studio ctl …                   drive the open studio (ctl help)
+//!   awra-studio mcp                     the same for MCP clients (stdio)
 //!   awra-studio --scan-plugin <file>    print the plugins of a file (JSON)
 //!
 //! SPDX-License-Identifier: GPL-3.0-or-later
@@ -15,6 +17,7 @@
 mod aihost;
 mod appctl;
 mod assets;
+mod control;
 mod create;
 mod services;
 mod demo;
@@ -22,7 +25,6 @@ mod edit;
 mod plugins;
 mod bank;
 mod settings;
-mod profiles;
 mod studio;
 mod ui;
 mod vendor;
@@ -54,6 +56,11 @@ fn initial_document(args: &[String]) -> (studio_core::Document, Vec<(String, stu
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("ctl") => std::process::exit(control::cli::ctl(&args[2..])),
+        Some("mcp") => std::process::exit(control::cli::stdio()),
+        _ => {}
+    }
     if let Some(p) = arg_value(&args, "--instrument-worker") {
         plugins::worker(std::path::Path::new(&p));
         return;
@@ -75,10 +82,6 @@ fn main() {
     let mut settings = settings::Settings::load();
     if shot.is_some() {
         settings = settings::Settings { user_name: "Sam".into(), ..Default::default() };
-        // Check the installed session in the settings capture without submitting any prompt.
-        if args.iter().any(|a| a=="--check-chatgpt") && arg_value(&args,"--ask").is_none() {
-            settings.ai.kind=studio_ai::ProviderKind::CodexCli;
-        }
     }
     let mut st = Studio::new(doc, settings);
     for (id, b) in bufs {
@@ -116,9 +119,9 @@ fn main() {
             }
             if args.iter().any(|a|a=="--demo-suno-results"){
                 let mut st=s.borrow_mut();
-                let t=st.dialogue.current_mut();
-                t.library=true;
-                t.results=vec![("demo-a".into(),"Sunny Bounce".into()),("demo-b".into(),"Sunny Soul Bounce".into())];
+                st.change_page(create::Page::Music);
+                st.create.music_tab=2;
+                st.create.results=vec![("demo-a".into(),"Sunny Bounce".into()),("demo-b".into(),"Sunny Soul Bounce".into())];
                 st.ui_revision+=1;
             }
             window.set_default_size(w, h);
@@ -160,21 +163,15 @@ fn main() {
             if args.iter().any(|a| a == "--edit") {
                 ui.dock.set_editing(true);
             }
-            if let Some(q) = arg_value(&args, "--ask") {
-                s.borrow_mut().ask_ai(&q);
-            }
             if let Some(t) = arg_value(&args, "--seek").and_then(|t| t.parse::<f64>().ok()) {
                 s.borrow_mut().seek(t);
             }
             let start = Instant::now();
-            // let background work (decoding, the AI) finish
+            // let background work (decoding, analysis) finish
             while start.elapsed() < Duration::from_secs(60) {
                 awra::pump();
                 std::thread::sleep(Duration::from_millis(15));
-                let busy = {
-                    let st = s.borrow();
-                    st.ai_busy.is_some() || st.assets.is_loading() || st.create.job.is_some()
-                };
+                let busy = s.borrow().working().is_some();
                 if !busy && start.elapsed() > Duration::from_millis(1500) {
                     break;
                 }
@@ -212,7 +209,7 @@ fn main() {
             }
             if args.iter().any(|a|a=="--check-controls") && args.iter().any(|a|a=="--demo"){
                 window.render_offscreen(true);
-                ui.check_controls(&s);
+                control::audit::run(&ui, &s);
             }
             if std::env::var("AWRA_STUDIO_DEBUG").is_ok() {
                 eprintln!("layout: {}", ui.dock.layout().map(|l| l.to_text()).unwrap_or_default());
@@ -253,8 +250,11 @@ fn main() {
             let window = awra::Window::new(&app);
             let _ui = ui::Ui::build(&s, window.clone());
             window.present();
+            s.borrow_mut().start_agent();
             app.run();
-            s.borrow().settings.save();
+            let mut st = s.borrow_mut();
+            st.agent = None;
+            st.settings.save();
         }
     }
 }

@@ -112,6 +112,12 @@ fn x_of(s: &Studio, t: f64) -> f64 {
     HEAD_W + (t - s.scroll_x) * s.zoom
 }
 
+/// A place to take a clip by, in the canvas (the control audit).
+pub fn clip_spot(s: &Studio, track: usize, clip: Id) -> (f64, f64) {
+    let (a, z) = s.doc.project.tracks[track].clip(clip).map_or((0., 1.), |c| (c.start, c.end()));
+    (x_of(s, a + (z - a) * 0.4), track_y(s, track) + TRACK_H * 0.6)
+}
+
 fn t_of(s: &Studio, x: f64) -> f64 {
     ((x - HEAD_W) / s.zoom + s.scroll_x).max(0.0)
 }
@@ -377,7 +383,7 @@ fn draw(s: &Studio, view: &mut View, c: &awra::Canvas, w: f64, h: f64) {
             continue;
         }
         let tc = color(&t.color);
-        let selected = (s.selected == Some(t.id) || s.dialogue.extra.contains(&t.id)) && !s.show_master_chain;
+        let selected = (s.selected == Some(t.id) || s.work.extra.contains(&t.id)) && !s.show_master_chain;
         if selected {
             c.fill_rect(0.0, y, w, TRACK_H, &accent.with_alpha(if dark { 0.10 } else { 0.07 }));
         } else if matches!(hover, Hit::Header(id) | Hit::Button(id, _) | Hit::Volume(id) if id == t.id) {
@@ -1169,7 +1175,7 @@ fn track_menu(s: &S, area: &DrawingArea, track: Id, x: f64, y: f64) {
     name.set_text(&t.name);
     col.append(&name);
     let kinds = [TrackKind::Vocal, TrackKind::Adlib, TrackKind::Instrumental, TrackKind::Audio];
-    let kd = awra::Dropdown::from_strings(&["Voix", "Adlibs", "Instru", "Audio"]);
+    let kd = crate::ui::dropdown(&["Voix", "Adlibs", "Instru", "Audio"]);
     kd.set_selected(kinds.iter().position(|k| *k == t.kind).unwrap_or(0) as u32);
     col.append(&kd);
     let colors = awra::Box::new(awra::Orientation::Horizontal, 4);
@@ -1340,9 +1346,9 @@ impl TimelinePanel {
                     if args.button()==1 {
                         match hit(&st,&v.borrow(),args.x(),args.y()){
                             Hit::Header(id)|Hit::Lane(id)|Hit::Clip(id,_)|Hit::Edge(id,_,_) if args.mods().bits() & 2 !=0=>{
-                                st.toggle_chat_track(id);return;
+                                st.toggle_track(id);return;
                             }
-                            Hit::Header(_)|Hit::Lane(_)|Hit::Clip(_,_)|Hit::Edge(_,_,_)=>st.dialogue.extra.clear(),
+                            Hit::Header(_)|Hit::Lane(_)|Hit::Clip(_,_)|Hit::Edge(_,_,_)=>st.work.extra.clear(),
                             _=>{}
                         }
                     }

@@ -1,4 +1,5 @@
 //! Guided studio. All edits use Studio's normal undo and collaboration paths.
+use super::files::{self, Kind, Pick};
 use super::{button, fmt_time, label, updating, Panel, S};
 use crate::{
     create::Page,
@@ -107,9 +108,6 @@ fn action(
         _ => None,
     };
     let b = button(name, icon, if primary { Primary } else { Secondary });
-    if name.contains("crédits") || name.contains("GPT") {
-        super::wd(&b).set_rust_data("manual-confirm",true);
-    }
     let state = s.clone();
     b.connect_clicked(move |_| {
         if let Ok(mut st) = state.try_borrow_mut() {
@@ -117,6 +115,107 @@ fn action(
         }
     });
     c.append(&b);
+}
+fn open_song(url: &str) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                window: isize,
+                action: *const u16,
+                file: *const u16,
+                args: *const u16,
+                dir: *const u16,
+                show: i32,
+            ) -> isize;
+        }
+        let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
+        let null = std::ptr::null();
+        // Only a fixed https origin and a validated song identifier enter here.
+        unsafe { ShellExecuteW(0, null, wide.as_ptr(), null, null, 1) > 32 }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        })
+        .arg(url)
+        .spawn()
+        .is_ok()
+    }
+}
+fn version_row(
+    s: &S,
+    st: &Studio,
+    id: &str,
+    name: &str,
+    index: usize,
+) -> Col {
+    let col = Col::new(Vertical, 3);
+    let head = Col::new(Horizontal, 4);
+    let playing = st.create.listening.as_ref().filter(|(k, _)| k == id);
+    let title = label(&format!("{} · {}", index + 1, name), awra::Typography::Label);
+    title.set_ellipsize(awra::pango::EllipsizeMode::End);
+    title.set_hexpand(true);
+    title.set_tooltip_text(Some(name));
+    head.append(&title);
+    if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        let link = button("Écouter sur Suno", None, Primary);
+        link.set_tooltip_text(Some(
+            "Ouvrir cette version dans ton navigateur sans crédit de téléchargement",
+        ));
+        let url = format!("https://suno.com/song/{id}");
+        let c = s.clone();
+        link.connect_clicked(move |b| {
+            let mut st = c.borrow_mut();
+            st.stop_sample();
+            if st.engine.is_playing() && st.recording.is_none() {
+                st.engine.stop();
+            }
+            if !open_song(&url) {
+                b.set_clipboard_text(&url);
+                b.set_label("Lien copié");
+            }
+        });
+        head.append(&link);
+    }
+    col.append(&head);
+    let row = Col::new(Horizontal, 4);
+    for (mix, caption) in [(false, "Solo"), (true, "Avec le morceau")] {
+        let active = playing.is_some_and(|(_, m)| *m == mix);
+        let b = button(
+            if active { "Arrêter" } else { caption },
+            None,
+            if active {
+                Primary
+            } else {
+                Secondary
+            },
+        );
+        b.set_hexpand(true);
+        b.set_sensitive(st.create.job.is_none() && st.recording.is_none());
+        let (c, key) = (s.clone(), id.to_owned());
+        b.connect_clicked(move |_| c.borrow_mut().run_create(|st| st.listen_suno(&key, mix)));
+        row.append(&b);
+    }
+    let import = button("Importer", None, Secondary);
+    import.set_tooltip_text(Some(
+        "Préparer cet import. Une confirmation sera demandée si Suno exige un crédit.",
+    ));
+    let (c, key) = (s.clone(), id.to_owned());
+    import.connect_clicked(move |_| {
+        c.borrow_mut().run_create(|st| {
+            st.stop_sample();
+            let task = crate::services::SunoTask::Download(key.clone(), false);
+            st.send_suno(Some(task))
+        })
+    });
+    row.append(&import);
+    col.append(&row);
+    col
 }
 fn nav(c: &Col, s: &S, page: Page, active: bool, name: &str) {
     let (icon, hint) = match page {
@@ -168,11 +267,7 @@ fn sections(
     selected: usize,
     go: impl Fn(&mut Studio, usize) -> Result<()> + 'static,
 ) {
-    let tabs = awra::SegmentedControl::new();
-    for name in names {
-        tabs.append(name);
-    }
-    super::wd(&tabs).set_rust_data("studio-options", names.iter().map(|n|n.to_string()).collect::<Vec<_>>());
+    let tabs = super::segmented(names);
     tabs.set_selected(selected as u32);
     let state = s.clone();
     tabs.connect_changed(move |_, i| {
@@ -300,38 +395,30 @@ impl CreatePanel {
         let w = self.w.clone();
         let state = self.s.clone();
         b.connect_clicked(move |_| {
-            let d = awra::FileDialog::builder()
-                .title("Choisir un fichier")
-                .build();
             let state = state.clone();
-            d.open(Some(&w), None, move |r| {
-                if let Ok(f) = r {
-                    if let Some(p) = f.path() {
-                        let mut s = state.borrow_mut();
-                        match kind {
-                            "ref" => {
-                                s.discard_preview();
-                                s.create.ref_id = None;
-                                s.create.ref_view = None;
-                                s.add_reference(&p);
-                            }
-                            "sound" => s.run_create(|s| {
-                                s.begin("Import du son…", move || {
-                                    Ok(crate::create::Output::ImportedSound(crate::bank::import(
-                                        &p,
-                                    )?))
-                                })
-                            }),
-                            "midi" => s.run_create(|s| s.midi(p)),
-                            _ => {
-                                let id = s.new_track(if kind == "voice" {
-                                    TrackKind::Vocal
-                                } else {
-                                    TrackKind::Instrumental
-                                });
-                                s.import_files(&[p], Some(id), 0.);
-                            }
-                        }
+            files::pick(&w, Pick::new(Kind::Open, "Choisir un fichier"), move |mut paths| {
+                let p = paths.remove(0);
+                let mut s = state.borrow_mut();
+                match kind {
+                    "ref" => {
+                        s.discard_preview();
+                        s.create.ref_id = None;
+                        s.create.ref_view = None;
+                        s.add_reference(&p);
+                    }
+                    "sound" => s.run_create(|s| {
+                        s.begin("Import du son…", move || {
+                            Ok(crate::create::Output::ImportedSound(crate::bank::import(&p)?))
+                        })
+                    }),
+                    "midi" => s.run_create(|s| s.midi(p)),
+                    _ => {
+                        let id = s.new_track(if kind == "voice" {
+                            TrackKind::Vocal
+                        } else {
+                            TrackKind::Instrumental
+                        });
+                        s.import_files(&[p], Some(id), 0.);
                     }
                 }
             });
@@ -676,7 +763,7 @@ impl CreatePanel {
             },
         );
         let mode =
-            awra::Dropdown::from_strings(&["Voix brute", "Effets rapides", "Tous les effets"]);
+            crate::ui::dropdown(&["Voix brute", "Effets rapides", "Tous les effets"]);
         mode.set_selected(st.settings.monitor_mode.min(2) as u32);
         let state = s.clone();
         mode.connect_selected_notify(move |d| {
@@ -1135,7 +1222,7 @@ impl CreatePanel {
                     })
                     .unzip()
             };
-            let d = awra::Dropdown::from_strings(&names);
+            let d = crate::ui::dropdown(&names);
             d.set_selected(
                 if family {
                     groups.iter().position(|g| *g == group)
@@ -1363,6 +1450,33 @@ impl CreatePanel {
                 );
                 text(c,"Envoie à OpenAI 25 s maximum de ta voix, le tempo et tes idées. Tu peux modifier le texte proposé avant de générer.");
             }
+            if let Some(prompt) = &st.work.prompt {
+                let col = card(c);
+                col.append(&label("Proposition prête à envoyer", Label));
+                text(&col, prompt);
+                if let Some(g) = &st.work.attachment {
+                    text(&col, &format!("Avec ta mélodie · {}", g.label()));
+                }
+                let r = row();
+                action(&r, s, "Envoyer à Suno · crédits", true, |s| s.send_suno(None));
+                action(&r, s, "Modifier le texte", false, |s| {
+                    s.create.brief = s.work.prompt.clone().unwrap_or_default();
+                    s.cancel_suno();
+                    Ok(())
+                });
+                action(&r, s, "Annuler", false, |s| {
+                    s.cancel_suno();
+                    Ok(())
+                });
+                col.append(&r);
+            }
+            if st.voice().is_some_and(|t| !t.clips.is_empty()) {
+                action(c, s, "Suivre la mélodie de ma voix", false, |s| {
+                    let scope = s.live_scope();
+                    s.plan_suno(s.create.brief.clone(), "selection", scope)
+                });
+                text(c, "Relève les notes de ta voix et les joint à la demande : l’instru suit ta mélodie.");
+            }
             text(c,"Connexion dans ton navigateur via Node.js. Générer envoie la description et utilise tes crédits Suno. Aucun audio du projet n’est envoyé.");
             let r = row();
             action(&r, s, "Ma bibliothèque", false, |s| {
@@ -1423,7 +1537,7 @@ impl CreatePanel {
                 );
             }
             for (i, (id, name)) in st.create.results.iter().enumerate() {
-                c.append(&super::assistant::version_row(s, st, id, name, i, false));
+                c.append(&version_row(s, st, id, name, i));
                 let r = row();
                 let source = (id.clone(), name.clone());
                 action(
@@ -1684,7 +1798,7 @@ impl CreatePanel {
             if !st.doc.project.references.is_empty() {
                 let refs = &st.doc.project.references;
                 let ids: Vec<_> = refs.iter().map(|r| r.id).collect();
-                let list = awra::Dropdown::from_strings(
+                let list = crate::ui::dropdown(
                     &refs.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
                 );
                 list.set_selected(
@@ -1980,34 +2094,19 @@ impl CreatePanel {
             ("Pistes séparées", "stems"),
         ] {
             let b = button(caption, Some("awra-studio-export-symbolic"), Secondary);
-            b.set_sensitive(!st.export_busy && st.create.preview.is_none() && st.ai_busy.is_none());
+            b.set_sensitive(!st.export_busy && st.create.preview.is_none() && st.engineer.is_none());
             let state = s.clone();
             let w = self.w.clone();
             b.connect_clicked(move |_| {
                 let name = super::header::sanitize(&state.borrow().doc.project.name);
-                let d = awra::FileDialog::builder()
-                    .title("Exporter")
-                    .initial_name(&format!("{name}.{ext}"))
-                    .build();
                 let state = state.clone();
                 if ext == "stems" {
-                    d.select_folder(Some(&w), None, move |r| {
-                        if let Ok(file) = r {
-                            if let Some(p) = file.path() {
-                                state.borrow_mut().export_stems(p)
-                            }
-                        }
-                    });
+                    files::pick(&w, Pick::new(Kind::Folder, "Exporter"), move |paths| state.borrow_mut().export_stems(paths[0].clone()));
                 } else {
-                    d.save(Some(&w), None, move |r| {
-                        if let Ok(file) = r {
-                            if let Some(mut p) = file.path() {
-                                p.set_extension(ext);
-                                state
-                                    .borrow_mut()
-                                    .export(p, studio_dsp::io::WavFormat::Pcm24)
-                            }
-                        }
+                    files::pick(&w, Pick::new(Kind::Save, "Exporter").named(format!("{name}.{ext}")), move |mut paths| {
+                        let mut p = paths.remove(0);
+                        p.set_extension(ext);
+                        state.borrow_mut().export(p, studio_dsp::io::WavFormat::Pcm24)
                     });
                 }
             });
@@ -2028,6 +2127,7 @@ impl CreatePanel {
             );
         }
         let r = row();
+        action(&r, s, "Avis de GPT sur le mix", false, |s| s.ask_mix_audio(String::new()));
         action(&r, s, "Garder une version", false, |s| s.version());
         action(&r, s, "Inviter quelqu’un", false, |s| {
             s.layout_requests
@@ -2166,9 +2266,6 @@ impl Panel for CreatePanel {
             let r = row();
             text(&r, &j.label);
             action(&r, s, "Ne plus attendre", false, |s| {
-                if s.create.job.as_ref().is_some_and(|j| j.chat.is_some()) {
-                    s.ai_report = "Attente arrêtée · Aucun résultat appliqué".into();
-                }
                 s.create.job = None;
                 s.note("Attente arrêtée. Un calcul distant peut continuer.");
                 Ok(())

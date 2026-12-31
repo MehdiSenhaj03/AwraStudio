@@ -76,7 +76,6 @@ impl Studio {
                     self.engine.send(Cmd::Bpm(p.project.bpm));
                 }
             }
-            self.ai_report.clear();
             self.note("Écoute terminée.");
         }
     }
@@ -92,7 +91,6 @@ impl Studio {
             self.create.job.is_none() && self.recording.is_none() && self.create.count.is_none(),
             "Termine la prise ou le calcul en cours."
         );
-        ensure!(self.dialogue.route != 1, "Le mode Sans Suno est actif.");
         if self
             .create
             .listening
@@ -112,9 +110,7 @@ impl Studio {
         let sr = self.doc.project.sample_rate;
         self.begin("Chargement de la préécoute Suno…", move || {
             crate::services::suno(task, sr)
-        })?;
-        self.create.job.as_mut().unwrap().chat = Some("Écoute Suno");
-        Ok(())
+        })
     }
     pub(super) fn play_sample(&mut self, id: &str, mix: bool) -> Result<()> {
         ensure!(
@@ -129,21 +125,16 @@ impl Studio {
             .context("Extrait indisponible.")?
             .1
             .clone();
-        let t = self.dialogue.current();
-        let title = t
+        let title = self
+            .create
             .results
             .iter()
-            .chain(&self.create.results)
             .find(|(k, _)| k == id)
             .map_or_else(
                 || id.strip_prefix("demo:").unwrap_or("Suno"),
                 |(_, n)| n.as_str(),
             );
-        let range = if t.library && t.results.iter().any(|(k, _)| k == id) {
-            t.range
-        } else {
-            self.live_scope().range
-        };
+        let range = self.live_scope().range;
         let mut project = self.doc.project.clone();
         let mut assets = self.assets.store.clone();
         let start = if mix { range.map_or(0., |r| r.0) } else { 0. };
@@ -185,11 +176,10 @@ impl Studio {
         self.engine.seek(start);
         self.engine.play();
         self.create.listening = Some((id.into(), mix));
-        self.ai_report = format!(
+        self.note(format!(
             "{} · {title} · {duration:.1} s",
             if mix { "Avec le morceau" } else { "Solo" }
-        );
-        self.note(self.ai_report.clone());
+        ));
         Ok(())
     }
 }

@@ -202,9 +202,9 @@ impl Studio {
         Ok(())
     }
 
-    pub fn chat_fx(&mut self, mode: &str) -> Result<()> {
-        let sc = self.chat_scope();
-        let ids = self.chat_voices();
+    pub fn layer_fx(&mut self, mode: &str) -> Result<()> {
+        let sc = self.work_scope();
+        let ids = self.work_voices();
         ensure!(!ids.is_empty(), "Sélectionne une voix.");
         let saved = (self.selected, self.create.focus);
         let span = sc.range.unwrap_or((0., self.doc.project.duration()));
@@ -380,7 +380,7 @@ impl Studio {
             .join(" + ");
         let mut ops = vec![];
         let ids = self
-            .dialogue
+            .work
             .scope
             .as_ref()
             .map(|sc| sc.ids.clone())

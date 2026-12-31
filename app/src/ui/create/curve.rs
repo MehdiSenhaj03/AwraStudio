@@ -46,7 +46,7 @@ pub(super) fn show(
             ids.push(i);
         }
         let menu =
-            awra::Dropdown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            crate::ui::dropdown(&names.iter().map(String::as_str).collect::<Vec<_>>());
         menu.set_halign(awra::Align::Start);
         let state = s.clone();
         menu.connect_selected_notify(move |d| {
@@ -73,6 +73,10 @@ pub(super) fn show(
             st.note("Brouillon retrouvé.");
         });
         c.append(&menu);
+    }
+    if st.pitch_editor().is_none() && st.voice().is_some_and(|t|t.clips.is_empty()) {
+        text(c,"Piste vide · Enregistre ou importe une voix pour modifier ses notes.");
+        return;
     }
     let Some(ed) = st.pitch_editor() else {
         if st.create.job.is_none() {

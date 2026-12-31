@@ -8,13 +8,11 @@ L’onglet souligné indique où tu travailles. Dans **Instru** et **Ma voix**, 
 
 Sur une piste, survole **M** pour couper le son, **S** pour écouter en solo et **R** pour enregistrer. Le libellé sous le nom indique ce qui se passera au clic. Double-clique sur la réglette de volume pour revenir à 0 dB. Clique sur le nom pour sélectionner la piste et utilise Ctrl + clic pour en grouper plusieurs.
 
-## Le chat et le son
+## Te faire aider par une IA
 
-**Chat** envoie ton message à l’assistant. **Idées** ajoute un exemple à ton brouillon. Relis-le avant d’envoyer. **Options** regroupe le modèle et son effort de raisonnement pour Codex, ainsi que la disposition du chat. Le profil se change en haut du fil.
+Le bouton étincelle en haut ouvre **Agent IA**. Il montre comment connecter Claude, Codex ou une autre IA, puis ce qu’elle a fait, avec un bouton pour annuler. Demande-lui directement, dans son application, « mets un autotune mélodique sur ma voix » ou « fais-moi essayer une harmonie sur le refrain ». Le guide complet est dans [AGENTS.md](AGENTS.md).
 
-La ligne **Contexte** résume la durée et les pistes. Survole-la pour lire les noms longs. Le choix **Tout le morceau** étend la durée des analyses locales. Il ne donne aucun droit supplémentaire sur les fichiers. L’analyse peut mesurer les pistes isolément, même si certaines sont coupées dans le mix.
-
-Pour une écoute audio, ouvre **Audio**, écris une question et clique sur **Mix**. Ce clic envoie à OpenAI jusqu’à 25 secondes du passage, avec les effets, les solos et les sourdines du rendu. Sans zone active pour le chat, le studio prend le début de l’essai actif ou du morceau. Retire les solos pour entendre l’ensemble. La réponse est un diagnostic et tu peux demander des modifications dans **Chat**. Une clé API OpenAI séparée est nécessaire. Le compte ChatGPT utilisé pour le texte reste indépendant.
+Pour une écoute audio, ouvre **Finir** et clique sur **Avis de GPT sur le mix**. Ce clic envoie à OpenAI jusqu’à 25 secondes du passage, avec les effets, les solos et les sourdines du rendu. Une clé API OpenAI est nécessaire.
 
 ## Choisir un instrument
 
@@ -39,7 +37,7 @@ Chaque segment détecté a deux points bleus, au début et à la fin. Ils sont i
 
 Dans les trois vues, clique sur la règle graduée juste au-dessus du graphe ou glisse dessus pour revenir sur un mot. La tête de lecture suit le temps du projet en minutes, secondes et centièmes. Si tu as isolé un segment dans l’éditeur, la lecture reste dans ce segment. Le geste ne crée aucun point et ne modifie pas la boucle.
 
-ChatGPT peut lire les notes chantées et les points du brouillon, régler la hauteur, le dosage et les transitions, découper les blocs, déplacer la lecture, préparer un essai et annuler ses retouches. Demande « Entre 16 et 18 secondes, glisse vers un La, puis fais-moi écouter sans appliquer ». Une mesure du signal ne signifie pas que ChatGPT a reçu le son. Les commandes générales des panneaux sont disponibles en mode **Tout le morceau**. La sélection protégée autorise les retouches AutoTune sur un brouillon entièrement inclus dans le passage.
+Un agent IA connecté peut lire les notes chantées et les points du brouillon, régler la hauteur, le dosage et les transitions, découper les blocs, déplacer la lecture, préparer un essai et annuler ses retouches. Demande « Entre 16 et 18 secondes, glisse vers un La, puis fais-moi écouter sans appliquer ». Il s’appuie sur des mesures : il n’a pas entendu le son.
 
 **Ctrl + Z** annule la dernière retouche AutoTune, même si tu as changé d’onglet. **Ctrl + Maj + Z** ou **Ctrl + Y** la rétablit. Les flèches en haut du studio suivent le même historique. Après **Appliquer**, la correction se retrouve dans l’historique du projet.
 
@@ -73,29 +71,15 @@ Le test de chargement et le rendu des instruments utilisent un processus sépar�
 
 Pour essayer sans micro, clique sur **Essayer la démo**, puis sur **Ma voix → Passage**. Sélectionne une phrase sur la forme d’onde. Dans **Effets**, clique sur **Doubler**, alterne entre **A · Original** et **B · Essai**, puis clique sur **Appliquer**. Une seule annulation restaure la version précédente. **Pistes** ouvre l’éditeur détaillé. **Créer** te ramène aux commandes guidées.
 
-## Modèle et raisonnement dans le chat
+## Rejouer ton chant et créer avec Suno
 
-Avec ChatGPT via la commande Codex intégrée, ouvre **Options** en bas du chat et sélectionne un modèle, puis choisis **Thinking**. **Auto · Codex** laisse les deux choix au client. Quand un modèle précis est choisi, **Auto** utilise son effort par défaut. Les choix sont mémorisés par compte et prennent effet au prochain message du fil. Une commande CLI personnalisée conserve ses propres options. Le compte rendu reprend le modèle et l’effort quand Codex les communique.
+1. Clique sur le nom de ta voix, puis fais **Ctrl + clic** sur les autres pistes à inclure. Le studio travaille sur le passage choisi, sinon la boucle, sinon le clip sélectionné.
+2. **Instru → Sons → Rejouer mon chant** analyse chaque piste séparément et crée une piste par voix. La trompette locale utilise des notes enregistrées de [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE), sous licence CC0. La détection donne de meilleurs résultats avec une seule mélodie par prise. Un accord, du bruit ou un vibrato prononcé peuvent fausser les notes.
+3. Dans **Instru → Suno**, **Suivre la mélodie de ma voix** relève tes notes et les joint à la demande. La proposition s’affiche avec son texte : rien ne part avant **Envoyer à Suno · crédits**. Suno reçoit la partition et la description, jamais le fichier du micro. L’import MIDI nécessite un compte Suno compatible.
+4. Après génération, chaque version a sa ligne. **Écouter sur Suno** ouvre le titre dans ton navigateur. **Solo** joue la version seule et **Avec le morceau** la place au début de la zone choisie. Si Suno demande un crédit, choisis **Importer** puis confirme la dépense.
+5. Alterne entre **Original** et **Essai**. **Appliquer** garde les pistes dans le morceau. **Retirer** abandonne l’essai.
 
-L’effort règle le raisonnement. Pour les nouvelles pistes, le studio mesure localement la crête et signale le risque de saturation. Ces mesures figurent dans le fil au tour suivant. La préécoute ne déclenche aucun envoi audio automatique. **Écoute GPT** reste une action séparée avec une clé API.
-
-## Créer depuis le chat
-
-1. Clique sur **Créer** pour ouvrir le chat à droite, sur toute la hauteur. **Disposition** permet de le placer en bas. Le menu Interface donne accès aux autres espaces de travail et au mode édition.
-2. Clique sur le nom de ta voix, puis fais **Ctrl + clic** sur les autres pistes à inclure. Un clic simple remplace le groupe. Vérifie les noms et la durée sous le sélecteur Suno. Le chat suit le passage choisi, puis la boucle, puis le clip sélectionné. **Tout le morceau** lève la limite temporelle pour les demandes suivantes. **Suivre la zone** la réactive. La boucle du projet reste mémorisée.
-3. Essaie « Ajoute des trompettes avec les notes que j’ai chantées ». Le studio analyse chaque piste séparément et crée une piste par voix. La trompette locale utilise des notes enregistrées de [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE), sous licence CC0. Le piano et la basse fonctionnent aussi. La détection donne de meilleurs résultats avec une seule mélodie par prise. Un accord, du bruit ou un vibrato prononcé peuvent fausser les notes.
-4. Alterne entre **Original** et **Essai**. **Appliquer** garde les pistes dans le morceau. **Retirer** abandonne l’essai. Il existe une seule préécoute pour le projet, partagée entre les conversations.
-5. Pour une création libre, sélectionne ChatGPT dans les réglages. **Suno · Auto** laisse le modèle proposer une génération. **Sans Suno** bloque les nouvelles demandes au connecteur depuis le chat. **Avec Suno** privilégie la génération musicale. Tu peux aussi écrire « Utilise Suno pour créer un beat jazz à 92 BPM ». Vérifie ou modifie la description avant de confirmer l’utilisation de crédits. ChatGPT rédige la description et choisit entre le texte seul et un guide MIDI. La carte indique les prises, les notes et les secondes concernées quand le guide est joint. Suno reçoit la partition et la description après validation. Le fichier du micro reste local dans ce parcours. L’import MIDI nécessite un compte Suno compatible. Si l’envoi échoue, aucune génération de remplacement n’est lancée automatiquement. Le morceau téléchargé est proposé sur une piste supplémentaire, à partir du début de la zone choisie et limité à sa durée. Vérifie le rythme à l’oreille.
-6. Après génération, chaque version a sa ligne. **Écouter sur Suno** ouvre le titre dans ton navigateur pour le comparer sans crédit de téléchargement. **Solo** joue la version seule et **Avec le morceau** la place au début de la zone choisie. Ces deux écoutes dans le studio nécessitent un flux ou un fichier accessible sans crédit supplémentaire. Si Suno demande un crédit, utilise l’écoute dans le navigateur ou choisis **Importer** puis confirme la dépense. Les deux derniers fichiers écoutés restent en mémoire le temps du projet. Clique sur **Arrêter** pour revenir au studio.
-7. Le bouton dossier à côté du menu Suno retrouve les titres de ta bibliothèque. Pour isoler les pistes ajoutées par une préécoute, clique sur **Solo · nouvelles pistes** ou demande « Fais-moi écouter seulement les nouvelles pistes ». **Réécouter avec le morceau** rétablit le mix de l’essai. Ces écoutes ne modifient pas les boutons Solo des pistes enregistrées.
-
-### Donner une direction à ChatGPT
-
-Avec **ChatGPT via Codex**, le modèle choisit les outils pour chaque message. Si tu écris « finalement essaie avec Suno », il peut réutiliser le relevé précédent du même fil, même après avoir retiré l’essai. Les anciens fils créés avant cette mise à jour n’ont pas encore de relevé mémorisé. Sélectionne à nouveau ta prise pour le premier essai. La préécoute locale reste disponible en mode hors ligne. Les propositions Suno du chat nécessitent un modèle connecté.
-
-Tu peux demander « Écris une basse et des percussions sur deux pistes, laisse de la place à ma voix » ou « Transforme cette prise en nappe inversée et ajoute-la sur une piste séparée ». Le modèle peut écrire une partition, relever les notes et importer des fichiers locaux. Avec la commande Codex par défaut, il peut aussi exécuter du code audio dans le mode **workspace-write** et utiliser les programmes installés. Il peut demander une copie WAV des pistes sélectionnées pour ce traitement. Sous Windows, les copies et rendus de travail peuvent rester dans `%TEMP%\AwraStudio-audio` sous un identifiant par projet, partagé par les profils de ce projet. Le traitement dépend des outils disponibles et du fonctionnement du bac à sable Codex. Une commande personnalisée conserve ses propres permissions.
-
-**+ Nouveau** ouvre un fil indépendant. Le menu numéroté permet de retrouver les autres fils. **×** puis **Effacer ?** supprime le fil courant. Les conversations et brouillons des projets enregistrés sont conservés localement à la fermeture ou au changement de projet. Les actions en attente ne sont pas relancées. Tu peux changer de profil ChatGPT dans un fil. Le prochain message partage le contexte récent avec le compte choisi.
+Un agent IA fait la même chose avec les outils `audition`, `read_melody`, `compose_audio` et `suno`. Il peut aussi écrire ses propres notes, ou importer un son qu’il a fabriqué. Sous Windows, les copies de travail peuvent rester dans `%TEMP%\AwraStudio-audio`.
 
 ## Enregistrer sans préparer de piste
 
@@ -152,24 +136,14 @@ Pour déplacer un couplet, sélectionne-le, arrête la lecture et place le curse
 
 Dans **Finir**, essaie **Mixer et finaliser**. Compare les versions, vérifie aussi **Écoute téléphone** pour une simulation mono, puis **Appliquer**. Choisis le MP3 pour un fichier léger, le WAV pour la qualité ou les pistes séparées pour transmettre le projet à un autre musicien. **Garder une version** crée une copie du montage validé. **Inviter quelqu’un** ouvre la collaboration.
 
-## Changer de compte ChatGPT pendant la conversation
-
-Dans **Réglages → Assistant IA**, choisis **ChatGPT via Codex**. **Principal** reprend la session habituelle de Codex sur cet ordinateur. Clique sur **+ Ajouter**, saisis un nom comme « Pro », puis clique sur **Renommer**. Clique sur **Se connecter à ChatGPT** et choisis le compte voulu dans ton navigateur. Le nom est ton étiquette personnelle. L’adresse du compte actif apparaît sous le sélecteur du chat et dans les réglages quand Codex la fournit.
-
-Pour choisir un autre navigateur, active **Utiliser un autre navigateur** avant de cliquer sur **Se connecter à ChatGPT**. Clique sur **Copier le lien de connexion** puis colle le lien dans le navigateur voulu sur ce même ordinateur. Garde les réglages ouverts jusqu’à la confirmation. Le lien est privé et temporaire. Changer de profil ou fermer la fenêtre interrompt cette connexion. Clique sur **Enregistrer**. Tu peux répéter ces étapes pour chaque compte.
-
-Le menu à côté de **ChatGPT** change le compte du prochain message. Une réponse déjà lancée se termine sur son compte d’origine. Le morceau, le brouillon de ton message et le fil visible restent en place. Lorsque tu envoies un message ou réessaies une demande, le compte sélectionné reçoit le contexte du projet et jusqu’aux vingt-quatre derniers messages de la conversation. Pense à cette transmission si tu alternes entre travail et usage personnel.
-
-Le profil actif est mémorisé au redémarrage. L’historique de conversation reste en mémoire pendant la session du projet. Les boutons d’écoute audio continuent d’utiliser la clé API OpenAI configurée séparément.
-
 ## Connexions facultatives et limites
 
 | Fonction | Configuration et données |
 |---|---|
 | Studio local | Pas de compte pour chanter, éditer, composer localement, comparer et exporter en WAV. Le MP3 utilise FFmpeg dans le PATH. |
-| GPT audio | Dans les réglages de l’assistant, choisis OpenAI et saisis une clé API, ou définis `OPENAI_API_KEY`. Les boutons d’écoute envoient la consigne et au plus 25 s de mix ou de voix brute, plus au plus 25 s de l’exemple si demandé. La dictée envoie la consigne vocale à l’arrêt ou après 15 s. Le bouton d’annulation de la dictée arrête la capture sans envoi. |
-| ChatGPT via Codex | Dans **Réglages → Assistant IA**, choisis **ChatGPT via Codex**. Laisse la commande vide pour la détection automatique. Si ta session est déjà ouverte, clique sur **Enregistrer**. Sinon, clique sur **Se connecter à ChatGPT**, puis termine dans le navigateur. Les demandes du chat partagent la consigne et le contexte du projet avec le modèle. Le panneau affiche la progression et les modifications enregistrées. Si le quota est épuisé, un nouvel essai peut être lancé après le délai indiqué. L’ingénieur local reste disponible en le sélectionnant explicitement. |
-| Conversation | L’envoi classique utilise le fournisseur choisi et les outils du projet. Les boutons d’écoute GPT sollicitent séparément l’API audio. Le modèle utilisé pour l’écoute est `gpt-6.3-astra`. |
+| GPT audio | Dans **Réglages → Agent IA**, saisis une clé API OpenAI, ou définis `OPENAI_API_KEY`. Les boutons d’écoute envoient la consigne et au plus 25 s de mix ou de voix brute, plus au plus 25 s de l’exemple si demandé. La dictée envoie la consigne vocale à l’arrêt ou après 15 s. Le bouton d’annulation de la dictée arrête la capture sans envoi. |
+| Agent IA | Aucun compte dans le studio : l’IA se connecte depuis son application, sur cet ordinateur. Elle reçoit ce qu’elle lit du projet et l’envoie à son fournisseur. Voir [AGENTS.md](AGENTS.md). |
+| Écoute GPT | Le modèle utilisé pour l’écoute est `gpt-6.3-astra`. |
 | Suno | Node.js et npx sont nécessaires. Au premier appel, le studio utilise `mcp-remote@0.19.1` et ouvre la connexion au compte Suno dans le navigateur si nécessaire. Le studio transmet la description à Suno. Le chant reste hors de cet envoi. La génération et les téléchargements peuvent utiliser des crédits. Arrêter l’attente dans le studio ne garantit pas l’arrêt du traitement distant. |
 
 Les tests automatisés couvrent le montage, la sauvegarde, le recalage sur signaux synthétiques, les essais, la comparaison, le rendu et les échanges simulés avec GPT et Suno. Les services sur compte réel, les retours casque sur matériel physique et les essais d’utilisation avec des débutants restent à valider. La détection des parties n’établit pas de carte de tempo variable. Le connecteur Suno importe actuellement la version stéréo. Les pistes séparées exportées sont celles du projet Awra Studio.

@@ -10,7 +10,7 @@ pub const PANELS: [(&str, &str); 11] = [
     ("create", "Création et prises"),
     ("timeline", "Timeline multipiste"),
     ("lyrics", "Paroles"),
-    ("assistant", "Ingénieur IA"),
+    ("agent", "Agent IA"),
     ("effects", "Effets de la piste"),
     ("mixer", "Table de mixage"),
     ("master", "Mastering"),
@@ -35,6 +35,9 @@ pub enum LayoutCommand {
     Preset { name: String },
     /// Keep only these panels.
     Only { panels: Vec<String> },
+    /// The whole arrangement in the dock's text form (`h(0.7,a,b)`,
+    /// `v(0.5,a,b)`, tabs `t(0,a,b)`).
+    Set { layout: String },
     /// Shows the effect controls of a track (under it / in the effects panel).
     FocusTrack { track: String },
 }
@@ -53,7 +56,8 @@ pub trait StudioHost {
     /// A snapshot of the project.
     fn project(&self) -> Project;
     /// Pin a read-only view for one diagnostic, including uncommitted previews.
-    fn begin_analysis(&mut self) -> Result<(), String> { Ok(()) }
+    /// `range`: the passage in seconds (None: the selected one, if any).
+    fn begin_analysis(&mut self, _range: Option<(f64, f64)>) -> Result<(), String> { Ok(()) }
     fn end_analysis(&mut self) {}
     /// Analyzes a track, raw (without its effects) or processed.
     fn analyze_track(&mut self, track: Id, processed: bool) -> Result<Analysis, String>;
@@ -67,6 +71,11 @@ pub trait StudioHost {
     fn commit(&mut self, tx: Transaction) -> Result<Id, String>;
     fn layout(&mut self, cmd: LayoutCommand) -> Result<String, String>;
     fn plugins(&self) -> Vec<PluginDesc>;
+    /// Drives the interface itself: every window, panel, menu, button and
+    /// canvas (see tools::UI_DOC).
+    fn ui(&mut self, _request: &serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("interface indisponible ici".into())
+    }
     /// Undoes the agent's last transaction.
     fn undo_ai(&mut self) -> Result<String, String>;
     /// Everything about the application besides the project: transport,

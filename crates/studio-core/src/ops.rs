@@ -401,6 +401,18 @@ impl Transaction {
     /// Applies every op; on failure, rolls back what was applied. Returns
     /// the inverse transaction.
     pub fn apply(&self, p: &mut Project) -> Result<Transaction, OpError> {
+        // Compare the final edit, not intermediate trims in a split or punch.
+        let mut sources = std::collections::BTreeMap::new();
+        for op in &self.ops {
+            if let Op::AddClip { track, .. } | Op::RemoveClip { track, .. }
+                | Op::SetClip { track, field: ClipField::Start(_) | ClipField::Length(_) | ClipField::Offset(_), .. } = op {
+                if let Some(t) = p.track(*track) {
+                    if t.effects.iter().any(|f| !f.pitch_curve.is_empty() || !f.pitch_lanes.is_empty()) {
+                        sources.entry(*track).or_insert_with(||t.clips.clone());
+                    }
+                }
+            }
+        }
         let mut inverses = Vec::with_capacity(self.ops.len());
         for op in &self.ops {
             match op.apply(p) {
@@ -413,11 +425,62 @@ impl Transaction {
                 }
             }
         }
+        for (id, before) in sources {
+            // Explicit chains (including undo) already describe the intended curve.
+            if self.ops.iter().any(|op| matches!(op,Op::SetChain{target:Target::Track(t),..} if *t==id)){continue}
+            let Some(t)=p.track_mut(id) else {continue};
+            let mut chain=t.effects.clone();
+            retain_source_pitch(&before,&t.clips,&mut chain);
+            if chain!=t.effects {
+                inverses.push(Op::SetChain{target:Target::Track(id),chain:std::mem::replace(&mut t.effects,chain)});
+            }
+        }
         inverses.reverse();
         Ok(Transaction { id: new_id(), label: self.label.clone(), actor: self.actor.clone(), ops: inverses })
     }
 
     pub fn touches_audio(&self) -> bool {
         self.ops.iter().any(Op::touches_audio)
+    }
+}
+
+// Keep automation only where the same source samples still occupy the timeline.
+// Lane spans gate playback; keep interpolation handles beyond a cut for continuity.
+fn retain_source_pitch(before:&[Clip], after:&[Clip], effects:&mut [EffectSlot]) {
+    let mut spans:Vec<(f64,f64)>=Vec::new();
+    for a in before {
+        for b in after {
+            if a.asset!=b.asset || ((a.offset-a.start)-(b.offset-b.start)).abs()>1e-7 {continue}
+            let l=a.start.max(b.start);
+            let r=a.end().min(b.end());
+            if r>l {spans.push((l,r));}
+        }
+    }
+    spans.sort_by(|x,y|x.0.total_cmp(&y.0));
+    let mut kept:Vec<(f64,f64)>=Vec::new();
+    for (l,r) in spans {
+        if let Some(prev)=kept.last_mut(){
+            if l<=prev.1+1e-7 {prev.1=prev.1.max(r);continue}
+        }
+        kept.push((l,r));
+    }
+    // A split, or an edit on another part of the track, should not
+    // unnecessarily fragment automation that spans several source clips.
+    if !before.is_empty() && before.iter().chain(after).all(|c|
+        kept.iter().any(|&(l,r)|l<=c.start+1e-7 && r>=c.end()-1e-7)) {return}
+    for fx in effects {
+        for region in std::mem::take(&mut fx.pitch_curve) {
+            for &(l,r) in &kept {
+                let start=l.max(region.start);
+                let end=r.min(region.end);
+                if end>start {fx.pitch_curve.push(PitchRegion{start,end,..region.clone()});}
+            }
+        }
+        for lane in std::mem::take(&mut fx.pitch_lanes) {
+            for &(l,r) in &kept {
+                let span=(l.max(lane.span.0),r.min(lane.span.1));
+                if span.1>span.0 {fx.pitch_lanes.push(PitchLane{span,..lane.clone()});}
+            }
+        }
     }
 }

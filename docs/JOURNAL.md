@@ -70,6 +70,21 @@ ARCHITECTURE.md pour la conception). Pistes pour la suite :
 
 ## Journal
 
+- 2026-12-31 : **le chat IA est retiré, n'importe quel agent pilote le
+  studio.** Partis : `ui/assistant.rs`, `profiles.rs`, `studio-ai/agent*`,
+  `local.rs`. Arrivés : `control/` (serveur local + MCP + `ctl`),
+  `ui/remote.rs` (lecture de l'écran, vrais gestes), `ui/agent.rs`,
+  `ui/files.rs`, `ui wait suno` dans les outils. Voir `docs/AGENTS.md`.
+  Pièges : (1) un geste doit se jouer dans un seul tour de l'interface, car
+  Windows envoie `BK_motion(-100000)` quand le vrai curseur sort de la
+  fenêtre ; (2) les captures d'une fenêtre en verre ont de la transparence :
+  `picture()` les aplatit ; (3) `cargo test` écrivait dans la vraie
+  configuration (`settings.json`, `Versions`, Musique) : `config_dir` et
+  `music_dir` pointent maintenant vers un dossier temporaire sous `cfg(test)` ;
+  (4) Claude Desktop est une application du Store : ses processus voient une
+  copie privée de `%APPDATA%`. `agent.json` est donc dans `~/.awra-studio`, et
+  `ctl` fait ouvrir le studio par `explorer.exe`.
+
 - Édition au quotidien (demande : « clic droit sur un enregistrement →
   diviser en 2 à la tête de lecture, et plein d'autres petits trucs ») :
   `app/src/edit.rs` regroupe les opérations (une étape annulable chacune),

@@ -1,7 +1,8 @@
-//! The local engineer driving a real document: render, analyze, act, undo.
+//! The tools driving a real document: render, analyze, act, undo.
 
 use std::sync::Arc;
 
+use serde_json::json;
 use studio_ai::host::{LayoutCommand, PluginDesc, StudioHost};
 use studio_analysis::Analysis;
 use studio_core::effects::EffectKind;
@@ -105,47 +106,55 @@ fn host() -> TestHost {
     TestHost { doc: Document::new(p), assets, layouts: Vec::new(), actions: Vec::new() }
 }
 
+fn run(h: &mut TestHost, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    let o = studio_ai::tools::execute(tool, &args, h);
+    assert!(!o.error, "{tool}: {}", o.output);
+    serde_json::from_str(&o.output).unwrap_or(serde_json::Value::String(o.output))
+}
+
 #[test]
 fn clean_then_autotune_then_master_then_undo() {
     let mut h = host();
-    let (reply, committed) = studio_ai::local::run(&mut h, "Rends ma voix plus propre", None);
-    assert!(!committed.is_empty(), "{reply}");
+    run(&mut h, "build_vocal_chain", json!({"track": "voix", "style": "clean"}));
     let voix = h.doc.project.tracks[1].clone();
-    assert!(voix.effects.iter().any(|s| s.kind == EffectKind::Eq), "{reply}");
+    assert!(voix.effects.iter().any(|s| s.kind == EffectKind::Eq));
     assert!(voix.effects.iter().any(|s| s.kind == EffectKind::Compressor));
 
-    let (reply, _) = studio_ai::local::run(&mut h, "Trouve la tonalité de l'instru", None);
-    assert!(h.doc.project.key.is_some(), "{reply}");
+    let a = run(&mut h, "analyze_track", json!({"track": "instru"}));
+    assert!(a["analysis"]["key"].is_array(), "{a}");
+    run(&mut h, "set_song_info", json!({"key": "La mineur", "name": "Nuit"}));
+    assert_eq!(h.doc.project.key, Some(9));
+    assert_eq!(h.doc.project.name, "Nuit");
 
-    let (reply, _) = studio_ai::local::run(&mut h, "Mets-moi un autotune bien calibré", None);
+    run(&mut h, "build_vocal_chain", json!({"track": "voix", "style": "autotune"}));
     let at = h.doc.project.tracks[1].effects.iter().find(|s| s.kind == EffectKind::Autotune).cloned();
-    assert!(at.is_some(), "{reply}");
-    assert_eq!(at.unwrap().param("key"), h.doc.project.key.unwrap() as f64);
+    assert_eq!(at.unwrap().param("key"), 9.);
 
-    let (reply, _) = studio_ai::local::run(&mut h, "Fais-moi un mastering propre", None);
-    assert_eq!(h.doc.project.master.effects.len(), 4, "{reply}");
+    run(&mut h, "master", json!({}));
+    assert_eq!(h.doc.project.master.effects.len(), 4);
     let lufs = h.measure_lufs(&h.doc.project.clone()).unwrap();
-    assert!((lufs + 12.0).abs() < 1.5, "mastered at {lufs} LUFS: {reply}");
+    assert!((lufs + 12.0).abs() < 1.5, "mastered at {lufs} LUFS");
 
-    let (_, _) = studio_ai::local::run(&mut h, "annule", None);
+    run(&mut h, "undo_last_ai", json!({}));
     assert!(h.doc.project.master.effects.is_empty());
 }
 
 #[test]
 fn finish_song_and_layout() {
     let mut h = host();
-    let (reply, committed) = studio_ai::local::run(&mut h, "Finalise le son, style mélodique", None);
-    assert!(committed.len() >= 4, "{reply}");
+    let o = studio_ai::tools::execute("finish_song", &json!({"style": "melodic"}), &mut h);
+    assert!(!o.error && o.committed.len() >= 4, "{}", o.output);
     let p = &h.doc.project;
     assert!(!p.tracks[0].effects.is_empty(), "instru gets room for vocals");
     assert!(p.tracks[2].pan.abs() > 0.2, "adlibs panned");
     assert!(p.tracks[1].effects.iter().any(|s| s.kind == EffectKind::Delay));
-    studio_ai::local::run(&mut h, "Mets les paroles à droite et agrandis la timeline", None);
+    run(&mut h, "set_layout", json!({"action": "move", "panel": "lyrics", "area": "right"}));
+    run(&mut h, "set_layout", json!({"action": "set", "layout": "h(0.6,timeline,lyrics)"}));
     assert_eq!(
         h.layouts,
         vec![
             LayoutCommand::Move { panel: "lyrics".into(), area: "right".into() },
-            LayoutCommand::Resize { panel: "timeline".into(), factor: 1.4 }
+            LayoutCommand::Set { layout: "h(0.6,timeline,lyrics)".into() }
         ]
     );
 }
@@ -153,12 +162,43 @@ fn finish_song_and_layout() {
 #[test]
 fn variants_are_comparable() {
     let mut h = host();
-    studio_ai::local::run(&mut h, "Propose plusieurs variantes de mix", None);
+    run(&mut h, "create_variants", json!({}));
     assert_eq!(h.doc.project.variants.len(), 4);
     assert!(h.doc.project.tracks[1].effects.is_empty(), "the current mix is untouched");
-    let o = studio_ai::tools::execute("apply_variant", &serde_json::json!({"name": "mélodique"}), &mut h);
-    assert!(!o.error, "{}", o.output);
+    run(&mut h, "apply_variant", json!({"name": "mélodique"}));
     assert!(!h.doc.project.tracks[1].effects.is_empty());
+}
+
+#[test]
+fn a_whole_chain_in_one_op() {
+    let mut h = host();
+    run(&mut h, "apply_ops", json!({"ops": [{"op": "set_chain", "target": "Voix", "chain": [
+        {"kind": "eq"}, {"kind": "autotune", "params": {"speed": 0.8}}, {"kind": "reverb", "enabled": false}]}]}));
+    let fx = &h.doc.project.tracks[1].effects;
+    assert_eq!(fx.len(), 3);
+    assert_eq!(fx[1].param("speed"), 0.8);
+    assert!(!fx[2].enabled);
+    assert_ne!(fx[0].id, fx[1].id);
+}
+
+#[test]
+fn definitions_are_valid_schemas() {
+    let mut names = std::collections::HashSet::new();
+    for d in studio_ai::tools::definitions() {
+        assert!(names.insert(d.name), "{} twice", d.name);
+        assert!(!d.description.is_empty());
+        assert_eq!(d.parameters["type"], "object", "{}", d.name);
+        for r in d.parameters["required"].as_array().unwrap() {
+            assert!(d.parameters["properties"].get(r.as_str().unwrap()).is_some(), "{}: {r}", d.name);
+        }
+    }
+    // every action has its line in the description
+    for a in studio_ai::tools::APP_ACTION_NAMES {
+        assert!(studio_ai::tools::APP_ACTIONS.contains(a), "{a} undocumented");
+    }
+    for c in studio_ai::tools::UI_COMMANDS {
+        assert!(studio_ai::tools::UI_DOC.contains(c), "{c} undocumented");
+    }
 }
 
 #[test]
@@ -198,19 +238,4 @@ fn raw_ops_reach_every_detail() {
     let bad = studio_ai::tools::execute("apply_ops", &serde_json::json!({"ops": [{"op": "set_track", "id": "Voix", "field": {"field": "volume_db", "value": -3.0}}, {"op": "explode"}]}), &mut h);
     assert!(bad.error && bad.output.contains("opération 2"), "{}", bad.output);
     assert_eq!(h.doc.project.tracks[1].volume_db, 0.0);
-}
-
-#[test]
-fn exclusive_mode_by_voice() {
-    let mut h = host();
-    for (q, level) in [
-        ("Mets le micro en mode exclusif", "mic"),
-        ("mode exclusif pour le micro et le casque", "both"),
-        ("Désactive le mode exclusif", "off"),
-    ] {
-        let (reply, _) = studio_ai::local::run(&mut h, q, None);
-        let a = h.actions.last().unwrap_or_else(|| panic!("{q}: {reply}"));
-        assert_eq!(a["action"], "set_audio", "{q}");
-        assert_eq!(a["exclusive"], level, "{q}: {reply}");
-    }
 }

@@ -1,4 +1,4 @@
-//! Scores and rendered stems from the assistant share the same private
+//! Scores and rendered stems from the agent share the same private
 //! audition. Time in a score is relative to the selected passage.
 use super::*;
 use backing::{Note, Sound};
@@ -94,12 +94,12 @@ fn render_score(
 }
 
 impl Studio {
-    pub fn assistant_audio(&mut self, action: &str, v: &Value) -> Result<()> {
+    pub fn agent_audio(&mut self, action: &str, v: &Value) -> Result<()> {
         ensure!(
             self.recording.is_none(),
             "Termine la prise avant la préécoute."
         );
-        let span = self.chat_scope().range;
+        let span = self.work_scope().range;
         let start = v
             .get("start")
             .and_then(Value::as_f64)
@@ -117,7 +117,7 @@ impl Studio {
         let spec = v.clone();
         self.begin(
             if compose {
-                "Je joue la partition du chat…"
+                "Je joue la partition…"
             } else {
                 "Je prépare les fichiers audio…"
             },
@@ -164,8 +164,6 @@ impl Studio {
                 };
                 Ok(Output::Layers(start, layers))
             },
-        )?;
-        self.create.job.as_mut().unwrap().chat = Some("Studio");
-        Ok(())
+        )
     }
 }

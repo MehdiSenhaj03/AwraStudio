@@ -39,9 +39,9 @@ impl MixerPanel {
         t.set_hexpand(true);
         top.append(&t);
         let auto = super::button("Équilibrer", Some("awra-studio-ai-symbolic"), ButtonAppearance::Secondary);
-        auto.set_tooltip_text(Some("L'IA règle les volumes et le panoramique"));
+        auto.set_tooltip_text(Some("Règle les volumes et le panoramique d'après les mesures (annulable)"));
         let c = s.clone();
-        auto.connect_clicked(move |_| c.borrow_mut().ask_ai("Mixe et équilibre les voix"));
+        auto.connect_clicked(move |_| c.borrow_mut().engineer_tool("J'équilibre le mix…", "balance_mix", serde_json::json!({}), "Mix équilibré (annulable)."));
         top.append(&auto);
         root.append(&top);
         let strips_box = awra::Box::new(Orientation::Horizontal, 10);

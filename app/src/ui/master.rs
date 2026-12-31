@@ -6,6 +6,7 @@ use awra::prelude::*;
 use awra::{ButtonAppearance, LevelMeter, Orientation, Typography, Widget};
 use studio_dsp::io::WavFormat;
 
+use super::files::{self, Kind, Pick};
 use super::{button, label, section, Panel, S};
 use crate::studio::Studio;
 
@@ -34,9 +35,9 @@ impl MasterPanel {
         let fin = button("Finaliser le morceau", Some("awra-studio-ai-symbolic"), ButtonAppearance::Primary);
         fin.set_tooltip_text(Some("Voix traitées, place dans l'instru, équilibre, mastering : tout est annulable"));
         let c = s.clone();
-        fin.connect_clicked(move |_| c.borrow_mut().ask_ai("Finalise le son"));
+        fin.connect_clicked(move |_| c.borrow_mut().engineer_tool("Je finalise le morceau…", "finish_song", serde_json::json!({}), "Morceau finalisé : chaque étape est dans l'historique."));
         finish.append(&fin);
-        let expl = label("L'IA traite les voix, fait de la place dans l'instru, équilibre les volumes puis calibre le mastering. Tu peux tout annuler ou ajuster ensuite.", Typography::Muted);
+        let expl = label("L'ingénieur intégré traite les voix, fait de la place dans l'instru, équilibre les volumes puis calibre le mastering. Tu peux tout annuler ou ajuster ensuite.", Typography::Muted);
         expl.set_wrap(true);
         finish.append(&expl);
         root.append(&finish);
@@ -44,7 +45,7 @@ impl MasterPanel {
         let m = section("Mastering");
         let row = awra::Box::new(Orientation::Horizontal, 6);
         let names: Vec<&str> = STYLES.iter().map(|x| x.0).collect();
-        let style = awra::Dropdown::from_strings(&names);
+        let style = crate::ui::dropdown(&names);
         style.set_hexpand(true);
         let go = button("Mastering auto", None, ButtonAppearance::Secondary);
         row.append(&style);
@@ -53,13 +54,7 @@ impl MasterPanel {
         let c = s.clone();
         go.connect_clicked(move |_| {
             let st = STYLES[style.selected() as usize % STYLES.len()].1;
-            let req = match st {
-                "loud" => "mastering fort",
-                "dynamic" => "mastering dynamique",
-                "warm" => "mastering chaud",
-                _ => "mastering propre",
-            };
-            c.borrow_mut().ask_ai(req);
+            c.borrow_mut().engineer_tool("Mastering en cours…", "master", serde_json::json!({"style": st}), "Mastering prêt (annulable).");
         });
         let chain = label("", Typography::Muted);
         chain.set_wrap(true);
@@ -85,7 +80,7 @@ impl MasterPanel {
         root.append(&m);
 
         let e = section("Export");
-        let fmt = awra::Dropdown::from_strings(&["WAV 24 bits (studio)", "WAV 16 bits (CD, plateformes)", "WAV 32 bits flottant"]);
+        let fmt = crate::ui::dropdown(&["WAV 24 bits (studio)", "WAV 16 bits (CD, plateformes)", "WAV 32 bits flottant"]);
         e.append(&fmt);
         let export = button("Exporter le morceau…", Some("awra-studio-export-symbolic"), ButtonAppearance::Primary);
         e.append(&export);
@@ -97,15 +92,8 @@ impl MasterPanel {
         e.append(&last);
         let (c, w) = (s.clone(), window.clone());
         stems.connect_clicked(move |_| {
-            let dlg = awra::FileDialog::builder().title("Dossier des pistes séparées").build();
-            let c2 = c.clone();
-            dlg.select_folder(Some(&w), None, move |r| {
-                if let Ok(f) = r {
-                    if let Some(p) = f.path() {
-                        c2.borrow_mut().export_stems(p);
-                    }
-                }
-            });
+            let c = c.clone();
+            files::pick(&w, Pick::new(Kind::Folder, "Dossier des pistes séparées"), move |paths| c.borrow_mut().export_stems(paths[0].clone()));
         });
         root.append(&e);
         let c = s.clone();
@@ -117,20 +105,13 @@ impl MasterPanel {
                 2 => WavFormat::Float32,
                 _ => WavFormat::Pcm24,
             };
-            let filter = awra::FileFilter::new();
-            filter.set_name(Some("WAV"));
-            filter.add_suffix("wav");
-            let dlg = awra::FileDialog::builder().title("Exporter le morceau").filter(&filter).initial_name(&format!("{name}.wav")).build();
-            let c2 = c.clone();
-            dlg.save(Some(&w), None, move |r| {
-                if let Ok(file) = r {
-                    if let Some(mut p) = file.path() {
-                        if p.extension().is_none() {
-                            p.set_extension("wav");
-                        }
-                        c2.borrow_mut().export(p, f);
-                    }
+            let c = c.clone();
+            files::pick(&w, Pick::new(Kind::Save, "Exporter le morceau").only("WAV", "wav").named(format!("{name}.wav")), move |paths| {
+                let mut p = paths[0].clone();
+                if p.extension().is_none() {
+                    p.set_extension("wav");
                 }
+                c.borrow_mut().export(p, f);
             });
         });
         Rc::new(MasterPanel { root, chain, meter, last, export })

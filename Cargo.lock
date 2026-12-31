@@ -106,6 +106,7 @@ dependencies = [
  "bytemuck",
  "crossbeam-channel",
  "dirs",
+ "getrandom 0.4.3",
  "midly",
  "parking_lot",
  "rustysynth",
@@ -1502,13 +1503,11 @@ checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 name = "studio-ai"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "serde",
  "serde_json",
  "studio-analysis",
  "studio-core",
  "studio-dsp",
- "ureq",
 ]
 
 [[package]]

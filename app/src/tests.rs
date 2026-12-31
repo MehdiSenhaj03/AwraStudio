@@ -56,18 +56,36 @@ fn edits_undo_and_engine_follow() {
     assert_eq!(s.doc.project.tracks[1].effects.len(), 1);
 }
 
+/// A tool called as an agent would: from another thread, while the studio
+/// lives.
+fn agent(s: &mut Studio, tool: &'static str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut host = crate::aihost::ProxyHost::new(s.req_tx.clone());
+    let worker = std::thread::spawn(move || crate::studio::call_tool(&mut host, tool, args));
+    pump_until(&mut [s], |_| worker.is_finished());
+    worker.join().unwrap()
+}
+
 #[test]
-fn ai_turn_through_the_worker() {
+fn an_agent_edits_through_the_worker() {
     let mut s = studio("Sam");
-    s.ask_ai("Rends ma voix plus propre");
-    pump_until(&mut [&mut s], |s| s[0].ai_busy.is_none() && s[0].ai_entries.len() >= 3);
-    let last = s.ai_entries.last().unwrap();
-    assert!(!last.actions.is_empty(), "{}", last.text);
+    let voice = s.doc.project.tracks[1].id;
+    agent(&mut s, "build_vocal_chain", serde_json::json!({"track": voice.to_string(), "style": "autotune"})).unwrap();
     assert!(!s.doc.project.tracks[1].effects.is_empty());
+    let last = s.doc.history.undo.last().unwrap().forward.clone();
+    assert_eq!(last.actor, Actor::Ai);
     // its own undo button
-    let id = last.actions[0].0;
-    assert!(s.undo_transaction(id));
+    assert!(s.undo_transaction(last.id));
     assert!(s.doc.project.tracks[1].effects.is_empty());
+}
+
+#[test]
+fn the_built_in_engineer_works_from_buttons() {
+    let mut s = studio("Sam");
+    s.engineer_tool("Mastering…", "master", serde_json::json!({"style": "loud"}), "Mastering prêt.");
+    assert!(s.working().is_some());
+    pump_until(&mut [&mut s], |s| s[0].engineer.is_none());
+    assert!(!s.doc.project.master.effects.is_empty());
+    assert!(s.toasts.iter().any(|t| t == "Mastering prêt."), "{:?}", s.toasts);
 }
 
 #[test]
@@ -184,39 +202,27 @@ fn dropped_files_land_on_a_track_or_a_new_one() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-fn ask(s: &mut Studio, q: &str) -> String {
-    let n = s.ai_entries.len();
-    s.ask_ai(q);
-    pump_until(&mut [s], |s| s[0].ai_busy.is_none() && s[0].ai_entries.len() >= n + 2);
-    s.ai_entries.last().unwrap().text.clone()
-}
-
 #[test]
-fn the_engineer_sees_and_drives_the_whole_app() {
+fn an_agent_sees_and_drives_the_whole_app() {
     let mut s = studio("Sam");
-    // what microphone do I have?
-    let r = ask(&mut s, "Quel micro j'ai ?");
-    assert!(r.contains("Micro USB Shure MV7") && r.contains("Micro intégré"), "{r}");
-    // switch it
-    let r = ask(&mut s, "Utilise le micro intégré");
-    assert_eq!(s.settings.audio_input.as_deref(), Some("Micro intégré"), "{r}");
+    let act = |s: &mut Studio, v: serde_json::Value| agent(s, "app_action", v.clone()).unwrap_or_else(|e| panic!("{v}: {e}"));
+    use serde_json::json;
+    act(&mut s, json!({"action": "set_audio", "input": "intégré", "output": "haut-parleurs", "buffer_frames": 64, "monitor_mode": "direct"}));
+    assert_eq!(s.settings.audio_input.as_deref(), Some("Micro intégré"));
     assert_eq!(s.engine.input_name.as_deref(), Some("Micro intégré"));
-    let r = ask(&mut s, "passe la sortie sur les haut-parleurs");
-    assert_eq!(s.settings.audio_output.as_deref(), Some("Haut-parleurs"), "{r}");
-    // the shortest return
-    let r = ask(&mut s, "Réduis la latence du retour micro au minimum");
-    assert_eq!(s.settings.buffer_frames, 64, "{r}");
+    assert_eq!(s.settings.audio_output.as_deref(), Some("Haut-parleurs"));
+    assert_eq!(s.settings.buffer_frames, 64);
     assert_eq!(s.settings.monitor_mode, 0);
-    // transport, appearance, files
-    ask(&mut s, "va à 1:05");
+    // transport, appearance
+    act(&mut s, json!({"action": "seek", "time": "1:05"}));
     assert!((s.engine.position() - 65.0).abs() < 0.01);
-    ask(&mut s, "active le métronome");
+    act(&mut s, json!({"action": "metronome", "on": true}));
     assert!(s.settings.metronome);
-    ask(&mut s, "passe en mode sombre");
+    act(&mut s, json!({"action": "set_appearance", "theme": "dark"}));
     assert_eq!(s.settings.appearance.theme, 2);
-    // edit by voice: split the voice at 4 s
+    // split the voice at 4 s
     let voice = s.doc.project.tracks[1].clone();
-    ask(&mut s, &format!("coupe {} à 0:04", voice.name));
+    act(&mut s, json!({"action": "split_clip", "track": voice.id.to_string(), "time": "0:04"}));
     assert_eq!(s.doc.project.tracks[1].clips.len(), voice.clips.len() + 1);
     // the full state, as the model reads it
     let st = crate::appctl::state(&s);
@@ -300,8 +306,9 @@ fn everyday_editing() {
 fn exclusive_mode_follows_the_microphone() {
     let mut s = studio("Sam");
     // asked while nothing is armed: nothing is reserved yet
-    let r = ask(&mut s, "mets le micro en mode exclusif");
-    assert_eq!(s.settings.exclusive, 1, "{r}");
+    let r = crate::appctl::action(&mut s, &serde_json::json!({"action": "set_audio", "exclusive": "mic"}));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(s.settings.exclusive, 1);
     assert_eq!(s.engine.exclusive_asked, 0);
     // a track armed: taken at once
     let id = s.doc.project.tracks[1].id;
@@ -329,3 +336,101 @@ fn exclusive_mode_follows_the_microphone() {
 }
 
 mod creation;
+
+/// Every action the tools announce is known to the studio, and the other
+/// way round nothing answers "inconnue".
+#[test]
+fn every_announced_action_exists() {
+    let mut s = studio("Sam");
+    for name in studio_ai::tools::APP_ACTION_NAMES {
+        if ["quit", "agent_access", "record"].contains(name) || crate::appctl::worker_action(&serde_json::json!({"action": name})).is_some() {
+            continue;
+        }
+        if let Err(e) = crate::appctl::action(&mut s, &serde_json::json!({"action": name})) {
+            assert!(!e.contains("action inconnue"), "{name}: {e}");
+        }
+        s.create.job = None;
+        s.stop_recording();
+    }
+}
+
+#[test]
+fn a_former_configuration_keeps_its_key() {
+    let s = Settings::parse(r#"{"user_name":"Sam","ai":{"kind":"OpenAi","api_key":"abc"},"chatgpt":{"active":0}}"#).unwrap();
+    assert_eq!((s.user_name.as_str(), s.openai_key.as_str(), s.agent_access), ("Sam", "abc", true));
+    let s = Settings::parse(r#"{"ai":{"kind":"Ollama","api_key":"abc"}}"#).unwrap();
+    assert_eq!(s.openai_key, "");
+}
+
+#[test]
+fn the_door_opens_to_the_token_only_and_drives_the_studio() {
+    use serde_json::{json, Value};
+    let mut s = studio("Sam");
+    let dir = std::env::temp_dir().join(format!("awra-door-{}", new_id()));
+    let server = crate::control::server::Server::start(s.req_tx.clone(), &dir).unwrap();
+    let (base, token) = (format!("http://127.0.0.1:{}", server.port), server.token.clone());
+    let status = |r: Result<ureq::Response, ureq::Error>| match r {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(n, _)) => n,
+        Err(e) => panic!("{e}"),
+    };
+    let ping = format!("{base}/v1/ping");
+    assert_eq!(status(ureq::get(&ping).call()), 401);
+    assert_eq!(status(ureq::get(&ping).set("Authorization", "Bearer nope").call()), 401);
+    let auth = format!("Bearer {token}");
+    assert_eq!(status(ureq::get(&ping).set("Authorization", &auth).call()), 200);
+    // a web page, or a name pointing here
+    assert_eq!(status(ureq::get(&ping).set("Authorization", &auth).set("Origin", "https://example.com").call()), 403);
+    assert_eq!(status(ureq::get(&ping).set("Authorization", &auth).set("Host", "evil.example").call()), 403);
+
+    let worker = std::thread::spawn(move || {
+        let post = |path: &str, v: Value, sid: Option<&str>| {
+            let mut r = ureq::post(&format!("{base}{path}")).set("Authorization", &auth);
+            if let Some(x) = sid {
+                r = r.set("Mcp-Session-Id", x);
+            }
+            r.send_json(v).unwrap()
+        };
+        let r: Value = post("/v1/call", json!({"tool": "app_action", "args": {"action": "new_track", "name": "Choeurs", "kind": "adlib"}, "client": "Test"}), None).into_json().unwrap();
+        assert_eq!(r["error"], false, "{r}");
+
+        // the same through MCP, under the name the client gave
+        let r = post("/mcp", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "clientInfo": {"name": "robot"}}}), None);
+        let sid = r.header("Mcp-Session-Id").unwrap().to_string();
+        let r: Value = r.into_json().unwrap();
+        assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(post("/mcp", json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), Some(&sid)).status(), 202);
+        let r: Value = post("/mcp", json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), Some(&sid)).into_json().unwrap();
+        assert!(r["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "ui" && t["inputSchema"].is_object()));
+        let r: Value = post("/mcp", json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_project", "arguments": {}}}), Some(&sid)).into_json().unwrap();
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("Choeurs"));
+        let r: Value = post("/mcp", json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "set_track", "arguments": {"track": "personne"}}}), Some(&sid)).into_json().unwrap();
+        assert_eq!(r["result"]["isError"], true);
+    });
+    pump_until(&mut [&mut s], |_| worker.is_finished());
+    worker.join().unwrap();
+    s.tick();
+    assert!(s.doc.project.tracks.iter().any(|t| t.name == "Choeurs"));
+    assert!(s.activity.iter().any(|a| a.client == "Test" && a.tool == "app_action"), "{:?}", s.activity);
+    assert!(s.activity.iter().any(|a| a.client == "robot" && a.error.is_some()));
+    // closed: nobody answers, and the address says so
+    drop(server);
+    assert_eq!(crate::control::Door::load(&dir).unwrap().pid, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_command_line_reads_like_a_sentence() {
+    use serde_json::json;
+    let p = |w: &[&str]| crate::control::cli::parse(&w.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+    assert_eq!(p(&["play"]).unwrap(), ("app_action".into(), json!({"action": "play"})));
+    assert_eq!(p(&["seek", "time=1:30"]).unwrap().1, json!({"action": "seek", "time": "1:30"}));
+    assert_eq!(p(&["build_vocal_chain", "track=Voix 1", "style=autotune"]).unwrap(), ("build_vocal_chain".into(), json!({"track": "Voix 1", "style": "autotune"})));
+    assert_eq!(p(&["set_track", "track=808", "volume_db=-3.5", "mute=true"]).unwrap().1, json!({"track": "808", "volume_db": -3.5, "mute": true}));
+    assert_eq!(p(&["click", "text=Exporter"]).unwrap(), ("ui".into(), json!({"command": "click", "text": "Exporter"})));
+    assert_eq!(p(&["suno", "status"]).unwrap().1, json!({"command": "status"}));
+    assert_eq!(p(&["state"]).unwrap().0, "get_app_state");
+    assert_eq!(p(&["ui", r#"{"command":"read","panel":"mixer"}"#]).unwrap().1, json!({"command": "read", "panel": "mixer"}));
+    assert!(p(&["mastr"]).is_err());
+    assert!(p(&["play", "{bad"]).is_err());
+}

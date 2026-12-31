@@ -1,5 +1,5 @@
 //! The studio: the document, the engine, plugins, collaboration and the
-//! AI, tied together. Everything that changes the song goes through
+//! agents that drive it, tied together. Everything that changes the song goes through
 //! [`Studio::commit`].
 
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use studio_ai::host::{LayoutCommand, PluginDesc};
-use studio_ai::{ChatMessage, ProviderKind};
+use studio_ai::StudioHost;
 use studio_collab::{Event, PeerInfo, Replica, Session, TransportMsg};
 use studio_core::model::*;
 use studio_core::ops::{Op, Transaction};
@@ -17,19 +17,25 @@ use studio_dsp::AudioBuffer;
 use studio_engine::{Cmd, Engine};
 use studio_plugins::PluginManager;
 
-use crate::aihost::{self, AiMsg, Request};
+use crate::aihost::{ProxyHost, Request};
 use crate::assets::{AssetCache, Prepared};
 use crate::settings::Settings;
 
-/// A line of the assistant's conversation.
-#[derive(Clone, Debug,serde::Serialize,serde::Deserialize)]
-pub struct AiEntry {
-    pub user: bool,
-    pub text: String,
+/// Something an agent did (the journal of the Agent panel).
+#[derive(Clone, Debug, Default)]
+pub struct Activity {
+    /// Seconds since 1970.
+    pub time: f64,
+    /// Who: "Claude Code", "console"…
+    pub client: String,
+    pub tool: String,
+    pub summary: String,
+    pub error: Option<String>,
     /// (transaction id, label): what can be undone from here.
     pub actions: Vec<(Id, String)>,
     pub undone: Vec<Id>,
-    pub note: Option<String>,
+    /// Same call repeated in a row (readings).
+    pub times: u32,
 }
 
 /// A file being decoded before it lands in the timeline.
@@ -50,8 +56,10 @@ pub enum UiAction {
     Demo,
     OpenSettings(u32),
     Editing(bool),
-    /// maximize, minimize, fullscreen, restore
+    /// maximize, minimize, fullscreen, restore, close
     Window(String),
+    /// Opens or closes the door to agents.
+    AgentAccess(bool),
     /// The settings' appearance changed (the agent): apply it.
     ApplyAppearance,
 }
@@ -66,6 +74,7 @@ pub struct Studio {
     import_tx: Sender<ImportResult>,
     import_rx: Receiver<ImportResult>,
     pub ui_actions: Vec<UiAction>,
+    /// Interface commands from agents, run once nothing borrows the studio.
     pub control_requests: Vec<(serde_json::Value, Sender<Result<serde_json::Value,String>>)>,
     /// A track that just appeared (highlighted for a moment).
     pub flash: Option<(Id, f64)>,
@@ -75,7 +84,6 @@ pub struct Studio {
     pub engine: Engine,
     pub plugins: PluginManager,
     pub settings: Settings,
-    pub profile_revision:u64,
     pub selected: Option<Id>,
     pub selected_clip: Option<(Id, Id)>,
     /// Shown in the effects panel: a track's chain or the master's.
@@ -87,18 +95,19 @@ pub struct Studio {
     pub chat: Vec<(String, String)>,
     // the engine's view of slots (see MixGraph::create_new)
     pub(crate) engine_slots: Vec<Id>,
-    // AI
-    pub dialogue:crate::create::chat::Chat,
-    pub ai_entries: Vec<AiEntry>,
-    pub ai_history: Vec<ChatMessage>,
-    pub ai_sender: Option<String>,
-    pub ai_busy: Option<String>,
-    pub ai_report: String,
-    pub ai_retry: Option<String>,
+    // agents
+    pub work: crate::create::workspace::Workspace,
+    pub activity: Vec<Activity>,
+    /// The door agents come in by (None: closed).
+    pub agent: Option<crate::control::server::Server>,
+    pub agent_error: String,
+    /// What the built-in engineer is doing (the panels' one-click buttons).
+    pub engineer: Option<String>,
+    engineer_rx: Option<Receiver<Result<String, String>>>,
+    /// The last messages shown on screen, for agents.
+    pub messages: std::collections::VecDeque<String>,
     pub(crate) req_tx: Sender<Request>,
     req_rx: Receiver<Request>,
-    ai_tx: Sender<AiMsg>,
-    ai_rx: Receiver<AiMsg>,
     // things for the UI to show or do
     pub toasts: Vec<String>,
     pub layout_requests: Vec<LayoutCommand>,
@@ -143,7 +152,6 @@ impl Studio {
         engine.send(Cmd::MonitorMode(settings.monitor_mode));
         engine.send(Cmd::MonitorGainDb(settings.monitor_gain_db));
         let (req_tx, req_rx) = unbounded();
-        let (ai_tx, ai_rx) = unbounded();
         let (import_tx, import_rx) = unbounded();
         let mut s = Studio {
             create: Default::default(),
@@ -168,16 +176,15 @@ impl Studio {
             peers: Vec::new(),
             chat: Vec::new(),
             engine_slots: Vec::new(),
-            dialogue:Default::default(),ai_entries: Vec::new(),
-            ai_history: Vec::new(),
-            ai_sender: None,
-            ai_busy: None,
-            ai_report: String::new(),
-            ai_retry: None,
+            work: Default::default(),
+            activity: Vec::new(),
+            agent: None,
+            agent_error: String::new(),
+            engineer: None,
+            engineer_rx: None,
+            messages: Default::default(),
             req_tx,
             req_rx,
-            ai_tx,
-            ai_rx,
             toasts: Vec::new(),
             layout_requests: Vec::new(),
             recording: None,
@@ -186,7 +193,6 @@ impl Studio {
             scroll_x: 0.0,
             scroll_y: 0.0,
             ui_revision: 1,
-            profile_revision:0,
             last_export: None,
             export_busy: false,
             export_rx: None,
@@ -206,14 +212,7 @@ impl Studio {
         s.load_assets();
         s.rebuild_graph();
         s.selected = s.doc.project.tracks.iter().find(|t| t.kind != TrackKind::Instrumental).or(s.doc.project.tracks.first()).map(|t| t.id);
-        s.ai_entries.push(AiEntry {
-            user: false,
-            text: "Sélectionne ta voix et demande « Rejoue mes notes à la trompette ». Pour une nouvelle instru, essaie « Crée un beat jazz à 92 BPM avec Suno ».".into(),
-            actions: Vec::new(),
-            undone: Vec::new(),
-            note: None,
-        });
-        s.load_threads();s
+        s
     }
 
     /// Replaces the document (open, new, join).
@@ -224,21 +223,14 @@ impl Studio {
             self.toasts.push("Sauvegarde la prise en attente avant de changer de projet.".into());
             return;
         }
-        self.save_draft();self.save_threads();
+        self.save_draft();
         self.create=Default::default();
         self.last_export=None;
         self.pending_imports.clear();
         self.batch_ends.clear();
-        (self.req_tx,self.req_rx)=unbounded();
-        (self.ai_tx,self.ai_rx)=unbounded();
-        self.ai_busy=None;
-        self.ai_report.clear();
-        self.ai_retry=None;
-        let revision=self.dialogue.revision+1;self.dialogue=Default::default();self.dialogue.revision=revision;self.ai_history.clear();
-        self.ai_sender=None;
-        self.ai_entries.clear();
+        self.work=Default::default();
         self.engine.stop();
-        self.doc = doc;self.load_threads();
+        self.doc = doc;
         self.assets = AssetCache::new();
         self.engine_slots.clear();
         self.plugins.retain(&[]);
@@ -421,7 +413,7 @@ impl Studio {
         match self.doc.undo_transaction(id) {
             Some(t) => {
                 self.share_applied(t);
-                for e in &mut self.ai_entries {
+                for e in &mut self.activity {
                     if e.actions.iter().any(|a| a.0 == id) {
                         e.undone.push(id);
                     }
@@ -539,7 +531,7 @@ impl Studio {
         }
         if is_beat && self.doc.project.key.is_none() {
             // tempo and key of the beat, quietly in the background
-            self.ask_ai_local("Trouve la tonalité et le tempo de l'instru");
+            self.find_key(new_track.or(pend.track));
         }
         Ok(stem)
     }
@@ -568,7 +560,7 @@ impl Studio {
                 let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let r = Reference { range: Some((0.,info.duration.min(8.))),id: new_id(), asset: info.id.clone(), name: name.clone(), note: String::new() };
                 self.commit_ops("Référence ajoutée", vec![Op::AddAsset { asset: info }, Op::AddReference { reference: r }]);
-                self.toasts.push(format!("Référence « {name} » prête : demande « inspire-toi de la référence »"));
+                self.toasts.push(format!("Référence « {name} » prête : « S'en inspirer » dans Fichiers & références"));
             }
             Err(e) => self.toasts.push(format!("Référence impossible : {e}")),
         }
@@ -909,90 +901,185 @@ impl Studio {
         if let Some(s) = &self.session {
             s.share_asset(&id, &file, Arc::new(bytes));
         }
-        if self.settings.ai.proactive {
-            aihost::spawn_take_note(take.buffer, track_name, self.ai_tx.clone());
-        }
     }
 
     // ------------------------------------------------------------------
-    // AI
+    // Agents and the built-in engineer
 
-    pub fn ask_ai(&mut self, text: &str) {
-        let text=text.trim();
-        if text.is_empty() || self.ai_busy.is_some(){return;}
-        self.ai_report.clear();
-        self.ai_retry=None;
-        if self.create.job.is_some()||self.chat_request(text){return}
-        if self.creation_request(text) {self.dialogue.scope=None;return}
-        self.ai_entries.push(AiEntry { user: true, text: text.to_string(), actions: Vec::new(), undone: Vec::new(), note: None });
-        self.run_ai(text, self.settings.ai.clone());
-    }
-
-    /// Runs a request with the local engineer (buttons of the panels).
-    pub fn ask_ai_local(&mut self, text: &str) {
-        if self.ai_busy.is_some() {
+    /// Opens the door to agents (the settings say whether they may come).
+    pub fn start_agent(&mut self) {
+        self.agent = None;
+        self.agent_error.clear();
+        if !self.settings.agent_access {
             return;
         }
-        let mut cfg = self.settings.ai.clone();
-        cfg.kind = ProviderKind::Local;
-        self.ai_entries.push(AiEntry { user: true, text: text.to_string(), actions: Vec::new(), undone: Vec::new(), note: None });
-        self.run_ai(text, cfg);
+        match crate::control::server::Server::start(self.req_tx.clone(), &crate::control::Door::dir()) {
+            Ok(server) => self.agent = Some(server),
+            Err(e) => self.agent_error = format!("Accès agent indisponible : {e}"),
+        }
     }
 
-    fn run_ai(&mut self, text: &str, mut cfg: studio_ai::ProviderConfig) {
-        self.ai_sender=None;
-        if cfg.kind == ProviderKind::CodexCli {
-            let p=&self.settings.chatgpt;
-            cfg.codex_home=p.home();
-            cfg.codex_choice=p.items[p.index()].choice.clone();
-            if cfg.command.trim().is_empty(){cfg.audio_workspace=Some(aihost::workspace_path(self.doc.project.id));}
-            self.ai_sender=Some(p.items[p.index()].name.clone());
-        }
-        self.ai_retry=None;
-        self.ai_report.clear();
-        self.ai_busy = Some("Je prépare la demande…".into());
-        aihost::spawn_turn(
-            cfg,
-            self.ai_history.clone(),
-            text.to_string(),
-            self.selected,
-            self.settings.plugins.iter().map(to_ai_desc).collect(),
-            self.req_tx.clone(),
-            self.ai_tx.clone(),
-        );
-        self.ai_history.push(ChatMessage { role: "user".into(), text: text.to_string() });
+    pub fn set_agent_access(&mut self, on: bool) {
+        self.settings.agent_access = on;
+        self.settings.save();
+        self.start_agent();
+        self.toasts.push(if on { "Accès des agents IA ouvert".into() } else { "Accès des agents IA coupé".into() });
         self.ui_revision += 1;
     }
 
-    /// Serves the agent's requests and collects its answers.
-    fn pump_ai(&mut self) -> bool {
+    fn log_activity(&mut self, mut a: Activity) {
+        let known = self.activity.iter().any(|e| e.client == a.client);
+        if !known {
+            self.toasts.push(format!("Agent connecté · {}", a.client));
+        }
+        a.times = 1;
+        match self.activity.last_mut() {
+            Some(e) if e.client == a.client && e.tool == a.tool && e.summary == a.summary && e.error == a.error && e.actions.is_empty() && a.actions.is_empty() => {
+                e.time = a.time;
+                e.times += 1;
+            }
+            _ => self.activity.push(a),
+        }
+        let extra = self.activity.len().saturating_sub(300);
+        self.activity.drain(..extra);
+    }
+
+    /// Runs the built-in engineer on a worker (one-click buttons): `f` uses
+    /// the same tools as an agent and returns what to say.
+    pub fn run_engineer(&mut self, label: &str, f: impl FnOnce(&mut dyn StudioHost) -> Result<String, String> + Send + 'static) {
+        if self.engineer.is_some() {
+            self.toasts.push("Un calcul est déjà en cours.".into());
+            return;
+        }
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let req = self.req_tx.clone();
+        self.engineer = Some(label.to_string());
+        self.engineer_rx = Some(rx);
+        self.ui_revision += 1;
+        std::thread::spawn(move || {
+            let mut host = ProxyHost::new(req);
+            let _ = tx.send(f(&mut host));
+        });
+    }
+
+    /// One tool of the engineer, from a button.
+    pub fn engineer_tool(&mut self, label: &str, tool: &'static str, args: serde_json::Value, done: &'static str) {
+        self.run_engineer(label, move |h| call_tool(h, tool, args).map(|_| done.to_string()));
+    }
+
+    /// Tempo and key of a beat, quietly.
+    fn find_key(&mut self, track: Option<Id>) {
+        let Some(id) = track else { return };
+        if self.engineer.is_some() {
+            return;
+        }
+        self.run_engineer("Je cherche la tonalité et le tempo…", move |h| {
+            let r = call_tool(h, "analyze_track", serde_json::json!({"track": id.to_string()}))?;
+            let mut args = serde_json::json!({});
+            if let (Some(k), minor) = (r["analysis"]["key"][0].as_u64(), r["analysis"]["key"][1] == true) {
+                args["key"] = format!("{} {}", NOTE_NAMES_FR[k as usize % 12], if minor { "mineur" } else { "majeur" }).into();
+            }
+            if let Some(bpm) = r["analysis"]["tempo_bpm"].as_f64().filter(|b| *b > 0.) {
+                args["bpm"] = bpm.into();
+            }
+            if args.as_object().is_none_or(|a| a.is_empty()) {
+                return Ok("Ni tonalité ni tempo nets dans cette instru.".into());
+            }
+            call_tool(h, "set_song_info", args)?;
+            let p = h.project();
+            Ok(match p.key {
+                Some(k) => format!("Instru : {:.0} BPM, {} {}.", p.bpm, NOTE_NAMES_FR[k as usize % 12], if p.minor { "mineur" } else { "majeur" }),
+                None => format!("Instru : {:.0} BPM.", p.bpm),
+            })
+        });
+    }
+
+    /// What is still being computed (None: nothing).
+    pub fn working(&self) -> Option<String> {
+        if let Some(j) = &self.create.job {
+            return Some(j.label.clone());
+        }
+        if let Some(e) = &self.engineer {
+            return Some(e.clone());
+        }
+        if let Some(p) = self.pending_imports.first() {
+            return Some(format!("Import de {}", p.name));
+        }
+        if self.assets.is_loading() {
+            return Some("Chargement des sons".into());
+        }
+        if self.export_busy {
+            return Some("Export".into());
+        }
+        if self.scan_busy {
+            return Some("Recherche des plugins".into());
+        }
+        self.join_rx.is_some().then(|| "Connexion à la session".into())
+    }
+
+    /// Asks for a layout, refused when it would do nothing.
+    fn request_layout(&mut self, cmd: LayoutCommand) -> Result<String, String> {
+        let known = |p: &str| studio_ai::host::PANELS.iter().any(|x| x.0 == p);
+        let names = || studio_ai::host::PANELS.iter().map(|x| x.0).collect::<Vec<_>>().join(", ");
+        match &cmd {
+            LayoutCommand::Show { panel } | LayoutCommand::Hide { panel } | LayoutCommand::Move { panel, .. } | LayoutCommand::Resize { panel, .. } if !known(panel) => {
+                return Err(format!("panneau « {panel} » inconnu : {}", names()));
+            }
+            LayoutCommand::Only { panels } if !panels.iter().any(|p| known(p)) => return Err(format!("panneaux : {}", names())),
+            LayoutCommand::Set { layout } => {
+                let tree = awra::DockNode::parse(layout).ok_or("disposition illisible : h(0.7,a,b), v(0.5,a,b), t(0,a,b)")?;
+                if !studio_ai::host::PANELS.iter().any(|x| tree.contains(x.0)) {
+                    return Err(format!("aucun panneau connu : {}", names()));
+                }
+            }
+            _ => {}
+        }
+        self.layout_requests.push(cmd);
+        Ok("interface modifiée".into())
+    }
+
+    /// Serves the requests of agents and of the engineer.
+    fn pump_agents(&mut self) -> bool {
         let mut changed = false;
         while let Ok(r) = self.req_rx.try_recv() {
             match r {
-                Request::Analysis(tx) => {
+                Request::Analysis(range, tx) => {
                     let project = self.isolated_project().unwrap_or_else(|| {
                         self.create.preview.as_ref().filter(|p| p.active)
                             .map_or(&self.doc.project, |p| &p.project).clone()
                     });
-                    let _ = tx.send((project, self.assets.store.clone(), self.chat_scope().range));
+                    let _ = tx.send((project, self.assets.store.clone(), range.or(self.work_scope().range)));
                 }
                 Request::Snapshot(tx) => {
                     let _ = tx.send((self.doc.project.clone(), self.assets.store.clone()));
                 }
-                Request::Commit(t, tx) => {
-                    let _ = tx.send(if self.dialogue.scope.as_ref().is_some_and(|sc|sc.range.is_some()){Err("Passage protégé. Utilise audition sur la sélection ou demande de choisir Tout le morceau.".into())}else{self.commit(t)});
+                Request::Plugins(tx) => {
+                    let _ = tx.send(self.settings.plugins.iter().map(to_ai_desc).collect());
+                }
+                Request::Commit(t, project, tx) => {
+                    let _ = tx.send(if project.is_some_and(|id| id != self.doc.project.id) {
+                        Err("le projet a changé entre-temps".into())
+                    } else {
+                        self.commit(t)
+                    });
                     changed = true;
                 }
                 Request::Layout(cmd, tx) => {
-                    self.layout_requests.push(cmd);
-                    let _ = tx.send(Ok("interface modifiée".into()));
+                    let _ = tx.send(self.request_layout(cmd));
                 }
                 Request::AppState(tx) => {
                     let _ = tx.send(Ok(crate::appctl::state(self)));
                 }
-                Request::AppAction(v, tx) if v["action"]=="studio_controls" => {
-                    self.control_requests.push((v,tx));
+                Request::Working(tx) => {
+                    let _ = tx.send(serde_json::json!({
+                        "working": self.working(),
+                        "status": self.create.status,
+                        "trial": self.create.preview.as_ref().map(|p| &p.tx.label),
+                        "autotune_open": self.pitch_editor().is_some(),
+                        "messages": self.messages,
+                    }));
                 }
+                Request::Ui(v, tx) => self.control_requests.push((v, tx)),
                 Request::AppAction(v, tx) => {
                     let _ = tx.send(crate::appctl::action(self, &v));
                     changed = true;
@@ -1006,48 +1093,20 @@ impl Studio {
                     let _ = tx.send(r.ok_or_else(|| "aucune intervention de l'IA à annuler".to_string()));
                     changed = true;
                 }
+                Request::Log(a) => {
+                    self.log_activity(a);
+                    changed = true;
+                }
             }
         }
-        while let Ok(m) = self.ai_rx.try_recv() {
+        if let Some(r) = self.engineer_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.engineer = None;
+            self.engineer_rx = None;
+            self.toasts.push(match r {
+                Ok(say) => say,
+                Err(e) => format!("Impossible · {e}"),
+            });
             changed = true;
-            match m {
-                AiMsg::Progress(p) => self.ai_busy = Some(p),
-                AiMsg::Done(kind,r) => {self.dialogue.scope=None;
-                    self.ai_busy = None;
-                    let mut by=self.ai_sender.take().map(|name| format!("ChatGPT · {name}")).unwrap_or_else(||kind.label().into());
-                    if let Some(runtime)=&r.runtime{by.push_str(&format!(" · {runtime}"));}
-                    let n=r.committed.len();
-                    let edits=match n {
-                        0 if self.dialogue.current().prompt.is_some()=>"Suno · confirmation attendue".into(),
-                        0 if self.create.job.is_some()=>"Calcul en cours".into(),
-                        0 if self.create.preview.is_some()=>"Essai disponible".into(),
-                        0 if r.log.is_empty() => "Réponse".into(),
-                        0 => "Aucune modification enregistrée dans l’historique".into(),
-                        1 => "1 modification appliquée".into(),
-                        _ => format!("{n} modifications appliquées"),
-                    };
-                    let failed=r.failure.is_some();
-                    let report=if failed {
-                        if n==0 && r.log.is_empty() {
-                            self.ai_retry=self.ai_history.pop().map(|m|m.text);
-                        }
-                        format!("{} · {by} · {edits}",if n>0 {"Interrompu"}else{"Échec"})
-                    }else if r.fallback_reason.is_some(){
-                        format!("Modèle indisponible · Réponse locale · {edits}")
-                    }else{
-                        format!("Terminé · {by} · {edits}")
-                    };
-                    self.ai_report=report.clone();
-                    let note=Some(if let Some(reason)=r.fallback_reason{format!("{report}\n{reason}")}else{report});
-                    if !failed || self.ai_retry.is_none(){
-                        self.ai_history.push(ChatMessage { role: "assistant".into(), text: r.reply.clone() });
-                    }
-                    self.ai_entries.push(AiEntry { user: false, text: r.reply, actions: r.committed, undone: Vec::new(), note });
-                }
-                AiMsg::Note(text) => {
-                    self.ai_entries.push(AiEntry { user: false, text, actions: Vec::new(), undone: Vec::new(), note: None });
-                }
-            }
         }
         changed
     }
@@ -1319,7 +1378,7 @@ impl Studio {
         for e in std::mem::take(&mut self.assets.errors) {
             self.toasts.push(format!("Lecture audio impossible : {e}"));
         }
-        changed |= self.pump_ai();
+        changed |= self.pump_agents();
         changed |= self.pump_imports();
         if let Some(rx) = &self.join_rx {
             if let Ok(r) = rx.try_recv() {
@@ -1411,4 +1470,13 @@ pub fn to_ai_desc(p: &studio_plugins::PluginDesc) -> PluginDesc {
         id: p.id.clone(),
         category: p.category.clone(),
     }
+}
+
+/// Runs a tool and reads its answer.
+pub fn call_tool(h: &mut dyn StudioHost, tool: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let o = studio_ai::tools::execute(tool, &args, h);
+    if o.error {
+        return Err(o.output);
+    }
+    Ok(serde_json::from_str(&o.output).unwrap_or(serde_json::Value::String(o.output)))
 }

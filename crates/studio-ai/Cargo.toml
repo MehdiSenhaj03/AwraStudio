@@ -1,6 +1,6 @@
 [package]
 name = "studio-ai"
-description = "Awra Studio: the agentic AI sound engineer (tools, local engineer, LLM providers)"
+description = "Awra Studio: the tools an AI agent drives the studio with"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,8 +10,6 @@ studio-core.workspace = true
 studio-analysis.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-anyhow.workspace = true
-ureq = { version = "2", features = ["json"] }
 
 [dev-dependencies]
 studio-dsp.workspace = true

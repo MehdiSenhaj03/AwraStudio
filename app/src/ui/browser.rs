@@ -8,8 +8,9 @@ use awra::{ButtonAppearance, Orientation, Typography, Widget};
 use studio_core::model::*;
 use studio_core::ops::Op;
 
+use super::files::{self, Kind, Pick};
 use super::{button, label, section, Panel, S};
-use crate::studio::Studio;
+use crate::studio::{call_tool, Studio};
 
 pub struct BrowserPanel {
     root: awra::Box,
@@ -47,38 +48,16 @@ impl BrowserPanel {
 
         let (c, w) = (s.clone(), window.clone());
         import.connect_clicked(move |_| {
-            let dlg = awra::FileDialog::builder().title("Importer de l'audio").filter(&audio_filter()).build();
-            let c2 = c.clone();
-            dlg.open_multiple(Some(&w), None, move |r| {
-                if let Ok(files) = r {
-                    let paths: Vec<_> = files.iter().filter_map(|f| f.path()).collect();
-                    c2.borrow_mut().import_files(&paths, None, 0.0);
-                }
-            });
+            let c = c.clone();
+            files::pick(&w, Pick::new(Kind::OpenMany, "Importer de l'audio").audio(), move |paths| c.borrow_mut().import_files(&paths, None, 0.0));
         });
         let (c, w) = (s.clone(), window.clone());
         add_ref.connect_clicked(move |_| {
-            let dlg = awra::FileDialog::builder().title("Morceau de référence").filter(&audio_filter()).build();
-            let c2 = c.clone();
-            dlg.open(Some(&w), None, move |r| {
-                if let Ok(file) = r {
-                    if let Some(p) = file.path() {
-                        c2.borrow_mut().add_reference(&p);
-                    }
-                }
-            });
+            let c = c.clone();
+            files::pick(&w, Pick::new(Kind::Open, "Morceau de référence").audio(), move |paths| c.borrow_mut().add_reference(&paths[0]));
         });
         Rc::new(BrowserPanel { root, files, refs, signature: RefCell::new(String::new()), s: s.clone() })
     }
-}
-
-pub fn audio_filter() -> awra::FileFilter {
-    let filter = awra::FileFilter::new();
-    filter.set_name(Some("Audio"));
-    for e in studio_dsp::io::AUDIO_EXTENSIONS {
-        filter.add_suffix(e);
-    }
-    filter
 }
 
 impl Panel for BrowserPanel {
@@ -129,12 +108,26 @@ impl Panel for BrowserPanel {
             col.append(&label(&r.name, Typography::Body));
             let row = awra::Box::new(Orientation::Horizontal, 6);
             let inspire = button("S'en inspirer", Some("awra-studio-ai-symbolic"), ButtonAppearance::Primary);
-            let name = r.name.clone();
-            let c = self.s.clone();
-            inspire.connect_clicked(move |_| c.borrow_mut().ask_ai(&format!("Inspire-toi de la référence {name} pour ma voix")));
-            let analyse = button("Écouter l'analyse", None, ButtonAppearance::Ghost);
-            let (c, name) = (self.s.clone(), r.name.clone());
-            analyse.connect_clicked(move |_| c.borrow_mut().ask_ai(&format!("Analyse la référence « {name} » et dis-moi ce qui caractérise son son")));
+            let (c, id) = (self.s.clone(), r.id);
+            inspire.connect_clicked(move |_| {
+                let mut st = c.borrow_mut();
+                let Some(voice) = st.voice().map(|t| t.id.to_string()) else {
+                    return st.toasts.push("Ajoute d'abord une voix à rapprocher de la référence.".into());
+                };
+                st.run_engineer("Je rapproche le son de la référence…", move |h| {
+                    call_tool(h, "match_reference", serde_json::json!({"track": voice, "reference": id.to_string()}))?;
+                    Ok("Voix rapprochée de la référence (annulable).".into())
+                })
+            });
+            let analyse = button("Mesurer", None, ButtonAppearance::Ghost);
+            analyse.set_tooltip_text(Some("Niveau, dynamique et tonalité de la référence"));
+            let (c, id) = (self.s.clone(), r.id);
+            analyse.connect_clicked(move |_| {
+                c.borrow_mut().run_engineer("J'analyse la référence…", move |h| {
+                    let r = call_tool(h, "analyze_reference", serde_json::json!({"reference": id.to_string()}))?;
+                    Ok(reference_summary(&r))
+                })
+            });
             let del = button("", Some("user-trash-symbolic"), ButtonAppearance::Ghost);
             let (c, id) = (self.s.clone(), r.id);
             del.connect_clicked(move |_| c.borrow_mut().commit_ops("Référence retirée", vec![Op::RemoveReference { id }]));
@@ -145,5 +138,28 @@ impl Panel for BrowserPanel {
             card.set_child(Some(&col));
             self.refs.append(&card);
         }
+    }
+}
+
+/// The measures worth saying in one line.
+fn reference_summary(r: &serde_json::Value) -> String {
+    let a = &r["analysis"];
+    let mut parts = vec![];
+    if let Some(x) = a["loudness_lufs"].as_f64() {
+        parts.push(format!("{x:.1} LUFS"));
+    }
+    if let Some(x) = a["tempo_bpm"].as_f64().filter(|x| *x > 0.) {
+        parts.push(format!("{x:.0} BPM"));
+    }
+    if let Some(k) = a["key"][0].as_u64() {
+        parts.push(format!("{} {}", NOTE_NAMES_FR[k as usize % 12], if a["key"][1] == true { "mineur" } else { "majeur" }));
+    }
+    if let Some(x) = a["crest_db"].as_f64() {
+        parts.push(format!("dynamique {x:.0} dB"));
+    }
+    if parts.is_empty() {
+        "Référence analysée.".into()
+    } else {
+        format!("Référence : {}", parts.join(" · "))
     }
 }

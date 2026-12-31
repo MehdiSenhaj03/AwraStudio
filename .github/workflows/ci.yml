@@ -30,7 +30,7 @@ jobs:
         run: |
           mkdir -p shots
           ./target/release/awra-studio --screenshot shots/demo.png --demo
-          ./target/release/awra-studio --screenshot shots/finaliser.png --demo --select 1 --ask "Finalise le son, style mélodique"
+          ./target/release/awra-studio --screenshot shots/agent.png --demo --check-controls
           ./target/release/awra-studio --screenshot shots/mixage-sombre.png --demo --layout mixing --dark
       - uses: actions/upload-artifact@v4
         with:

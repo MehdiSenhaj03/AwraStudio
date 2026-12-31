@@ -1,5 +1,7 @@
 # Awra Studio · De l’idée au morceau
 
+> Depuis le 31 décembre 2026, le chat intégré a été remplacé par l’accès des agents IA ([AGENTS.md](AGENTS.md)). Les passages ci-dessous qui parlent de l’assistant décrivent l’état d’avant.
+
 Proposition de refonte produit et technique, à valider à l’écoute et avec des personnes qui découvrent le studio.
 
 Le [guide de création](CREATION.md) décrit les commandes disponibles dans la version Windows, leurs limites et les vérifications effectuées. Le présent document conserve les objectifs de conception et les critères des essais avec des musiciens.
@@ -21,7 +23,7 @@ Sur l’accueil actuel, on peut lire « Finaliser » et « Voix étouffée » av
 | Aujourd’hui | Conséquence | Décision proposée |
 |---|---|---|
 | L’[accueil dans la timeline](../app/src/ui/timeline.rs) propose d’importer une instru ou d’essayer la démo. Le premier fichier déposé hors piste est traité comme une instru. | Un mémo vocal ou une référence peut partir au mauvais endroit. | Proposer de chanter immédiatement. Pour un dépôt ambigu, permettre de choisir « Instru », « Ma voix » ou « Exemple à écouter ». |
-| Le [panneau IA](../app/src/ui/assistant.rs) propose six demandes fixes. Les [effets, pistes et messages](screenshots/ia-finaliser.png) se disputent l’attention. | Il faut déjà savoir quoi demander et où regarder. | Une action principale selon ce qui est sélectionné. Les réglages s’ouvrent à la demande. |
+| Le [panneau IA](AGENTS.md) propose six demandes fixes. Les [effets, pistes et messages](screenshots/ia-finaliser.png) se disputent l’attention. | Il faut déjà savoir quoi demander et où regarder. | Une action principale selon ce qui est sélectionné. Les réglages s’ouvrent à la demande. |
 | Une [prise](../app/src/studio.rs) devient un clip sur une piste. Les [variantes](../crates/studio-core/src/model.rs) sauvegardent un mix. | Essayer trois mélodies et garder une phrase de chacune demande du montage. | Regrouper les essais d’un même passage et rendre le choix de chaque phrase réversible. |
 | Le [calage actuel](../app/src/edit.rs) déplace le début du clip sur une mesure. | Un silence avant le premier mot ou un retard au milieu du refrain fausse le résultat. | Identifier le départ des phrases, puis corriger localement si nécessaire. |
 | Au-delà de 70 s, [l’analyse de référence](../app/src/aihost.rs) prend 60 s au milieu. Le [rapprochement sonore](../crates/studio-analysis/src/reference.rs) utilise notamment la largeur stéréo globale pour suggérer un doubleur. | L’effet voulu peut être hors de la fenêtre ou provenir des instruments. | Choisir le passage source, la caractéristique à reprendre et la destination. Faire écouter une hypothèse. |
@@ -132,7 +134,7 @@ L’assistant reçoit la cible, la consigne et les choix à préserver. Il peut 
 
 ### Deux essais techniques à faire dès le départ
 
-**Écoute audio.** Les [fournisseurs de l’assistant](../crates/studio-ai/src/agent.rs) et le [pont de l’application](../app/src/aihost.rs) utilisent actuellement du contexte, des outils et des mesures. Vérifier séparément le chemin des octets audio pour chaque connexion. Préparer deux extraits d’une même phrase avec des traitements différents et des noms neutres. Inverser les extraits, puis vérifier si le modèle localise et distingue l’effet. Tester aussi une phrase sèche. Si l’écoute est indisponible, garder l’analyse locale, la sélection d’extrait et les recettes à essayer.
+**Écoute audio.** Les [fournisseurs de l’assistant](../crates/studio-ai/src/tools.rs) et le [pont de l’application](../app/src/aihost.rs) utilisent actuellement du contexte, des outils et des mesures. Vérifier séparément le chemin des octets audio pour chaque connexion. Préparer deux extraits d’une même phrase avec des traitements différents et des noms neutres. Inverser les extraits, puis vérifier si le modèle localise et distingue l’effet. Tester aussi une phrase sèche. Si l’écoute est indisponible, garder l’analyse locale, la sélection d’extrait et les recettes à essayer.
 
 **Suno.** Les outils disponibles dans la session de développement exposent notamment la création instrumentale, l’analyse de clips, l’écoute sur question, la séparation et le téléchargement sous conditions. La connexion de l’application à un compte utilisateur reste à construire et à tester. Vérifier en priorité la possibilité de récupérer un fichier réutilisable dans un projet. Prévoir un connecteur avec connexion explicite, état de la tâche, coût visible avant dépense, reprise sans double facturation et récupération après redémarrage. Distinguer « arrêter d’attendre » et « annuler la génération ». Vérifier le format et les éventuels crédits de téléchargement. Les repères reçus peuvent être partiels. L’import classique et la création locale restent disponibles.
 

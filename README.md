@@ -3,15 +3,16 @@
 # Awra Studio
 
 Un studio musical natif, simple à prendre en main, libre d'aller loin, avec
-un **ingénieur du son IA qui agit** et des **sessions à plusieurs sans
-serveur**. Construit en Rust sur le framework [Awra](https://github.com/MehdiSenhajYnov/Awra).
+un studio que **n'importe quelle IA peut piloter en direct** et des
+**sessions à plusieurs sans serveur**. Construit en Rust sur le framework [Awra](https://github.com/MehdiSenhajYnov/Awra).
 
+**[Connecter Claude ou une autre IA](docs/AGENTS.md)** ·
 **[Créer ton premier refrain](docs/CREATION.md)** · Commence avec la voix, une
 instru ou quelques mots. Dans **Créer**, compare les prises, recale une phrase,
 essaie un effet d’après un extrait et exporte le résultat. Le guide explique
 aussi comment activer l’écoute GPT et connecter Suno.
 
-![Awra Studio : l'IA vient de finaliser un morceau](docs/screenshots/ia-finaliser.png)
+![Awra Studio piloté par une IA : le panneau Agent IA montre ce qu'elle a fait](docs/screenshots/agent.png)
 
 ## Ce qu'on peut faire
 
@@ -20,21 +21,19 @@ aussi comment activer l’écoute GPT et connecter Suno.
   choisis **Chanter maintenant**. Dans **Finir**, compare le mix proposé
   avec ta version, garde le résultat et exporte en WAV, en MP3 avec FFmpeg
   ou en pistes séparées calées sur le début.
-- **Parler à l'ingénieur IA** : « rends ma voix plus propre », « mets un
-  autotune bien calibré », « ma voix est étouffée », « fais ressortir les
-  adlibs », « mixe nos deux voix », « fais un mastering propre », « essaie
-  un rendu plus mélodique », « propose plusieurs variantes »… Il écoute
-  (analyse), décide, règle les effets lui-même ; chaque action a son bouton
-  **Annuler**. Après une prise, il propose spontanément des améliorations.
+- **Laisser une IA piloter** : connecte Claude, Codex, Cursor ou un modèle
+  local (MCP, ligne de commande ou HTTP) et demande « mets un autotune
+  mélodique », « mixe nos deux voix », « mets les paroles à droite »,
+  « exporte en MP3 ». Elle a accès à tout, du mastering au moindre bouton,
+  et chaque changement s'annule.
+- **L'ingénieur intégré**, sans connexion : chaînes de voix prêtes,
+  équilibre du mix, mastering et finition en un clic, d'après des mesures.
 - **Effets sur exemple**. Découpe à l’écoute le passage qui t’intéresse
   et choisis les mots de ta voix à traiter. Le studio propose une
   approximation que tu peux régler ou abandonner.
 - **Interface à ta main** : panneaux déplaçables, redimensionnables,
   masquables (mode édition `Ctrl+E`), espaces prêts (Enregistrement,
-  Écriture, Mixage, Minimal, À plusieurs)… et l'IA réorganise l'interface
-  sur demande (« mets les paroles à droite et agrandis la timeline »,
-  « ajoute les réglages d'autotune sous ma piste », « simplifie mon
-  interface »).
+  Écriture, Mixage, Minimal, À plusieurs).
 - **À plusieurs, chacun chez soi** : l'un héberge, les autres collent le
   code d'invitation. Pistes, prises (les fichiers voyagent), paroles,
   réglages, lecture synchronisée et discussion. Chiffré, pair à pair,
@@ -47,14 +46,6 @@ aussi comment activer l’écoute GPT et connecter Suno.
   tampons (128 échantillons par défaut, 64 au plus rapide) : quelques
   millisecondes entre le micro et le casque, affichées en direct. La prise
   elle-même est toujours enregistrée brute et traitée en pleine qualité.
-- **Une IA qui a la main sur tout** : en plus du son, l'ingénieur lit
-  l'état complet du logiciel (micro, sortie, latence, lecture, réglages,
-  interface, session, historique, fichiers) et fait tout ce qu'on ferait à
-  la main : « quel micro j'ai ? », « utilise le micro USB », « réduis la
-  latence », « va à 1:20 », « active le métronome », « passe en mode
-  sombre », « sauvegarde », « exporte en WAV 16 bits », « ouvre une
-  session »… et peut retoucher n'importe quel détail du projet (fondus,
-  clips, paroles, pistes, effets) en une modification annulable.
 - **Glisser-déposer** : lâche un ou plusieurs fichiers audio sur une
   piste (ils s'y posent à l'endroit visé, l'un après l'autre) ou sous les
   pistes (chacun devient une nouvelle piste). Pendant le survol, un aperçu
@@ -71,23 +62,19 @@ aussi comment activer l’écoute GPT et connecter Suno.
   **autotune temps réel** (tonalité, gamme, vitesse, humanisation),
   limiteur, doubleur, largeur stéréo. **Plugins VST3 et CLAP** en plus.
 
-## Les modèles d'IA
+## Connecter une IA
 
-L'**ingénieur local** fonctionne sans aucune connexion. Pour des demandes
-libres, connecte ce que tu as déjà (Projet ▸ Réglages de l'assistant) :
+```powershell
+claude mcp add --scope user awra-studio -- "C:\chemin\vers\awra-studio.exe" mcp
+```
 
-| Choix | Ce qu'il faut |
-| --- | --- |
-| ChatGPT (abonnement) | l'outil officiel **Codex CLI** : `codex login` = « Sign in with ChatGPT » ; Awra Studio le pilote (`codex exec`) |
-| Claude (abonnement) | **Claude Code** connecté (`claude`) ; Awra Studio le pilote (`claude -p`) |
-| Claude (clé API) | une clé Anthropic ; modèle par défaut `claude-opus-5-5` |
-| OpenAI (clé API) | une clé OpenAI |
-| Modèle local | Ollama, LM Studio, llama.cpp… (API compatible OpenAI, `http://localhost:11434/v1` par défaut) |
+Le studio donne la ligne exacte à copier dans le panneau **Agent IA**, ainsi
+que celles pour Codex, Cursor, Claude Desktop et les clients HTTP. Depuis un
+terminal, `awra-studio ctl help` donne accès aux mêmes outils. Tout est dans
+[docs/AGENTS.md](docs/AGENTS.md).
 
-Le dialogue dispose d’outils pour l’analyse, les essais, les effets, le mix,
-les références et l’interface. Les actions d’écoute audio GPT nécessitent une
-clé API OpenAI. Suno se connecte séparément via MCP. Les commandes locales
-restent disponibles hors ligne.
+Les boutons d'écoute GPT demandent une clé API OpenAI (Réglages → Agent IA).
+Suno se connecte séparément. Tout le reste marche hors ligne.
 
 ## Installer depuis les sources
 
@@ -172,9 +159,9 @@ une fois le projet enregistré.
 
 ## En images
 
-| Mixage (thème sombre) | L'IA réorganise l'interface | Session à plusieurs |
-| --- | --- | --- |
-| ![](docs/screenshots/mixage-sombre.png) | ![](docs/screenshots/ia-interface.png) | ![](docs/screenshots/session.png) |
+| Mixage (thème sombre) | Session à plusieurs |
+| --- | --- |
+| ![](docs/screenshots/mixage-sombre.png) | ![](docs/screenshots/session.png) |
 
 | Glisser un fichier sur une piste | Apparence et transparence |
 | --- | --- |
@@ -184,6 +171,7 @@ La même interface sous Windows : [docs/screenshots/windows-wine.png](docs/scree
 
 ## Documentation
 
+- [docs/AGENTS.md](docs/AGENTS.md) : piloter le studio avec une IA.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) : comment c'est construit.
 - [docs/JOURNAL.md](docs/JOURNAL.md) : le journal de développement
   (décisions, état, pièges).
